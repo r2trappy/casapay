@@ -1,20 +1,334 @@
-import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, Text, View } from 'react-native';
+import { useState, useRef } from 'react';
+import { StyleSheet, Text, View, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, ScrollView } from 'react-native';
+
+type Screen = 'splash' | 'roleSelect' | 'signUp' | 'otp' | 'landlordDashboard' | 'tenantDashboard' | 'payment';
+type Role = 'landlord' | 'tenant' | null;
 
 export default function App() {
-  return (
-    <View style={styles.container}>
-      <Text>Open up App.tsx to start working on your app!</Text>
-      <StatusBar style="auto" />
-    </View>
-  );
+  const [screen, setScreen] = useState<Screen>('splash');
+  const [role, setRole] = useState<Role>(null);
+  const [phone, setPhone] = useState('');
+  const [otp, setOtp] = useState(['', '', '', '', '', '']);
+  const inputs = useRef<Array<TextInput | null>>([]);
+
+  setTimeout(() => {
+    if (screen === 'splash') setScreen('roleSelect');
+  }, 2500);
+
+  const handleOtpChange = (value: string, index: number) => {
+    const newOtp = [...otp];
+    newOtp[index] = value;
+    setOtp(newOtp);
+    if (value && index < 5) inputs.current[index + 1]?.focus();
+  };
+
+  if (screen === 'splash') {
+    return (
+      <View style={s.container}>
+        <Text style={s.title}>Casapay</Text>
+        <Text style={s.subtitle}>Rent payments, simplified.</Text>
+      </View>
+    );
+  }
+
+  if (screen === 'roleSelect') {
+    return (
+      <View style={s.container}>
+        <Text style={s.heading}>Welcome to Casapay</Text>
+        <Text style={s.subtitle}>How will you be using the app?</Text>
+        <TouchableOpacity style={s.cardLandlord} onPress={() => { setRole('landlord'); setScreen('signUp'); }}>
+          <Text style={s.cardIcon}>🏠</Text>
+          <Text style={s.cardTitle}>I'm a Landlord</Text>
+          <Text style={s.cardDesc}>Manage properties and collect rent</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={s.cardTenant} onPress={() => { setRole('tenant'); setScreen('signUp'); }}>
+          <Text style={s.cardIcon}>🔑</Text>
+          <Text style={s.cardTitle}>I'm a Tenant</Text>
+          <Text style={s.cardDesc}>Find rooms and pay rent easily</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
+  if (screen === 'signUp') {
+    return (
+      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('roleSelect')}>
+          <Text style={s.backText}>← Back</Text>
+        </TouchableOpacity>
+        <Text style={s.heading}>{role === 'landlord' ? '🏠 Landlord Sign Up' : '🔑 Tenant Sign Up'}</Text>
+        <Text style={s.subtitle}>Enter your phone number to get started</Text>
+        <View style={s.inputContainer}>
+          <Text style={s.inputLabel}>Phone Number</Text>
+          <View style={s.phoneRow}>
+            <View style={s.flag}><Text style={s.flagText}>🇬🇭 +233</Text></View>
+            <TextInput style={s.input} placeholder="XX XXX XXXX" placeholderTextColor="#556677" keyboardType="phone-pad" value={phone} onChangeText={setPhone} maxLength={10} />
+          </View>
+        </View>
+        <TouchableOpacity style={[s.button, phone.length < 9 && s.buttonDisabled]} disabled={phone.length < 9} onPress={() => setScreen('otp')}>
+          <Text style={s.buttonText}>Send OTP Code →</Text>
+        </TouchableOpacity>
+        <Text style={s.terms}>By continuing you agree to our Terms of Service and Privacy Policy</Text>
+      </KeyboardAvoidingView>
+    );
+  }
+
+  if (screen === 'otp') {
+    const otpComplete = otp.every(d => d !== '');
+    return (
+      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('signUp')}>
+          <Text style={s.backText}>← Back</Text>
+        </TouchableOpacity>
+        <Text style={s.heading}>Verify Your Number</Text>
+        <Text style={s.subtitle}>We sent a 6-digit code to{'\n'}+233 {phone}</Text>
+        <View style={s.otpRow}>
+          {otp.map((digit, index) => (
+            <TextInput key={index} ref={ref => { inputs.current[index] = ref; }} style={[s.otpBox, digit !== '' && s.otpBoxFilled]} value={digit} onChangeText={v => handleOtpChange(v, index)} keyboardType="number-pad" maxLength={1} textAlign="center" />
+          ))}
+        </View>
+        <TouchableOpacity style={[s.button, !otpComplete && s.buttonDisabled]} disabled={!otpComplete} onPress={() => setScreen(role === 'landlord' ? 'landlordDashboard' : 'tenantDashboard')}>
+          <Text style={s.buttonText}>Verify & Continue →</Text>
+        </TouchableOpacity>
+        <TouchableOpacity><Text style={s.resend}>Didn't receive it? Resend code</Text></TouchableOpacity>
+      </KeyboardAvoidingView>
+    );
+  }
+
+  if (screen === 'landlordDashboard') {
+    const properties = [
+      { id: 1, name: 'Sunshine Hostel', location: 'East Legon, Accra', rooms: 12, occupied: 10 },
+      { id: 2, name: 'Green Valley Apartments', location: 'Madina, Accra', rooms: 8, occupied: 6 },
+      { id: 3, name: 'Unity House', location: 'Kasoa, Central', rooms: 6, occupied: 6 },
+    ];
+    return (
+      <ScrollView style={{ flex: 1, backgroundColor: '#0A1628' }}>
+        <View style={s.dashHeader}>
+          <View>
+            <Text style={s.dashGreeting}>Good morning 👋</Text>
+            <Text style={s.dashName}>Richard</Text>
+          </View>
+          <View style={s.avatar}><Text style={s.avatarText}>R</Text></View>
+        </View>
+        <View style={s.statsRow}>
+          <View style={s.statCard}>
+            <Text style={s.statNumber}>3</Text>
+            <Text style={s.statLabel}>Properties</Text>
+          </View>
+          <View style={s.statCard}>
+            <Text style={s.statNumber}>26</Text>
+            <Text style={s.statLabel}>Total Rooms</Text>
+          </View>
+          <View style={[s.statCard, { borderColor: '#2ECC71' }]}>
+            <Text style={[s.statNumber, { color: '#2ECC71' }]}>GH₵ 4,200</Text>
+            <Text style={s.statLabel}>This Month</Text>
+          </View>
+        </View>
+        <Text style={s.sectionTitle}>Your Properties</Text>
+        {properties.map(p => (
+          <View key={p.id} style={s.propertyCard}>
+            <View style={s.propertyInfo}>
+              <Text style={s.propertyName}>{p.name}</Text>
+              <Text style={s.propertyLocation}>📍 {p.location}</Text>
+              <View style={s.occupancyRow}>
+                <View style={s.occupancyBar}>
+                  <View style={[s.occupancyFill, { width: `${(p.occupied / p.rooms) * 100}%` as any }]} />
+                </View>
+                <Text style={s.occupancyText}>{p.occupied}/{p.rooms}</Text>
+              </View>
+            </View>
+            <Text style={s.arrow}>›</Text>
+          </View>
+        ))}
+        <TouchableOpacity style={s.addButton}>
+          <Text style={s.addButtonText}>+ Add Property</Text>
+        </TouchableOpacity>
+      </ScrollView>
+    );
+  }
+
+  if (screen === 'tenantDashboard') {
+    const rooms = [
+      { id: 1, name: 'Room 4B', property: 'Sunshine Hostel', location: 'East Legon, Accra', price: 800, available: true },
+      { id: 2, name: 'Room 2A', property: 'Green Valley Apartments', location: 'Madina, Accra', price: 650, available: true },
+      { id: 3, name: 'Room 1C', property: 'Unity House', location: 'Kasoa, Central', price: 500, available: false },
+    ];
+    return (
+      <ScrollView style={{ flex: 1, backgroundColor: '#0A1628' }}>
+        <View style={s.dashHeader}>
+          <View>
+            <Text style={s.dashGreeting}>Good morning 👋</Text>
+            <Text style={s.dashName}>Tenant</Text>
+          </View>
+          <View style={[s.avatar, { backgroundColor: '#3498DB' }]}>
+            <Text style={s.avatarText}>T</Text>
+          </View>
+        </View>
+        <View style={s.rentCard}>
+          <View style={s.rentCardTop}>
+            <Text style={s.rentCardLabel}>Rent Due</Text>
+            <Text style={s.rentCardDate}>Due: June 1, 2026</Text>
+          </View>
+          <Text style={s.rentCardAmount}>GH₵ 800</Text>
+          <Text style={s.rentCardRoom}>Room 4B — Sunshine Hostel</Text>
+          <TouchableOpacity style={s.payButton} onPress={() => setScreen('payment')}>
+            <Text style={s.payButtonText}>💳 Pay Rent Now</Text>
+          </TouchableOpacity>
+        </View>
+        <Text style={s.sectionTitle}>Available Rooms</Text>
+        {rooms.map(r => (
+          <View key={r.id} style={s.roomCard}>
+            <View style={s.roomInfo}>
+              <View style={s.roomHeader}>
+                <Text style={s.roomName}>{r.name}</Text>
+                <Text style={[s.roomBadge, !r.available && s.roomBadgeTaken]}>
+                  {r.available ? 'Available' : 'Taken'}
+                </Text>
+              </View>
+              <Text style={s.roomProperty}>🏠 {r.property}</Text>
+              <Text style={s.roomLocation}>📍 {r.location}</Text>
+              <Text style={s.roomPrice}>GH₵ {r.price}<Text style={s.roomPer}>/month</Text></Text>
+            </View>
+          </View>
+        ))}
+      </ScrollView>
+    );
+  }
+
+  if (screen === 'payment') {
+    return (
+      <ScrollView style={{ flex: 1, backgroundColor: '#0A1628' }}>
+        <View style={s.dashHeader}>
+          <TouchableOpacity onPress={() => setScreen('tenantDashboard')}>
+            <Text style={s.backText}>← Back</Text>
+          </TouchableOpacity>
+          <Text style={s.heading}>Pay Rent</Text>
+          <View style={{ width: 40 }} />
+        </View>
+        <View style={s.paymentSummary}>
+          <Text style={s.paymentLabel}>Amount to Pay</Text>
+          <Text style={s.paymentAmount}>GH₵ 800</Text>
+          <Text style={s.paymentRoom}>Room 4B — Sunshine Hostel</Text>
+        </View>
+        <Text style={s.sectionTitle}>Choose Payment Method</Text>
+        <TouchableOpacity style={s.momoCard}>
+          <Text style={s.momoIcon}>📱</Text>
+          <View style={s.momoInfo}>
+            <Text style={s.momoName}>MTN Mobile Money</Text>
+            <Text style={s.momoDesc}>Pay with MTN MoMo</Text>
+          </View>
+          <Text style={s.momoCheck}>●</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={[s.momoCard, s.momoCardInactive]}>
+          <Text style={s.momoIcon}>📱</Text>
+          <View style={s.momoInfo}>
+            <Text style={s.momoName}>Vodafone Cash</Text>
+            <Text style={s.momoDesc}>Pay with Vodafone Cash</Text>
+          </View>
+        </TouchableOpacity>
+        <TouchableOpacity style={[s.momoCard, s.momoCardInactive]}>
+          <Text style={s.momoIcon}>📱</Text>
+          <View style={s.momoInfo}>
+            <Text style={s.momoName}>AirtelTigo Money</Text>
+            <Text style={s.momoDesc}>Pay with AirtelTigo</Text>
+          </View>
+        </TouchableOpacity>
+        <View style={s.momoNumberContainer}>
+          <Text style={s.inputLabel}>MTN MoMo Number</Text>
+          <View style={s.phoneRow}>
+            <View style={s.flag}><Text style={s.flagText}>🇬🇭 +233</Text></View>
+            <TextInput style={s.input} placeholder="XX XXX XXXX" placeholderTextColor="#556677" keyboardType="phone-pad" maxLength={10} />
+          </View>
+        </View>
+        <TouchableOpacity style={s.confirmPayButton}>
+          <Text style={s.confirmPayText}>💳 Confirm Payment — GH₵ 800</Text>
+        </TouchableOpacity>
+        <Text style={s.paymentNote}>
+          🔒 Secured by Paystack. You'll receive a prompt on your phone to approve the payment.
+        </Text>
+      </ScrollView>
+    );
+  }
 }
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#fff',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+const s = StyleSheet.create({
+  container: { flex: 1, backgroundColor: '#0A1628', alignItems: 'center', justifyContent: 'center', padding: 24 },
+  title: { fontSize: 48, fontWeight: 'bold', color: '#FFFFFF', letterSpacing: 3 },
+  heading: { fontSize: 26, fontWeight: 'bold', color: '#FFFFFF', textAlign: 'center', marginBottom: 8 },
+  subtitle: { fontSize: 15, color: '#8899AA', textAlign: 'center', marginBottom: 40, marginTop: 8, lineHeight: 22 },
+  cardLandlord: { width: '100%', backgroundColor: '#1A2E4A', borderRadius: 16, padding: 24, marginBottom: 16, borderWidth: 2, borderColor: '#2ECC71', alignItems: 'center' },
+  cardTenant: { width: '100%', backgroundColor: '#1A2E4A', borderRadius: 16, padding: 24, marginBottom: 16, borderWidth: 2, borderColor: '#3498DB', alignItems: 'center' },
+  cardIcon: { fontSize: 40, marginBottom: 12 },
+  cardTitle: { fontSize: 20, fontWeight: 'bold', color: '#FFFFFF', marginBottom: 6 },
+  cardDesc: { fontSize: 14, color: '#8899AA', textAlign: 'center' },
+  back: { position: 'absolute', top: 60, left: 24 },
+  backText: { color: '#8899AA', fontSize: 16 },
+  inputContainer: { width: '100%', marginBottom: 24 },
+  inputLabel: { color: '#8899AA', fontSize: 14, marginBottom: 8 },
+  phoneRow: { flexDirection: 'row', alignItems: 'center' },
+  flag: { backgroundColor: '#1A2E4A', borderRadius: 12, padding: 16, marginRight: 8, borderWidth: 1, borderColor: '#2A3E5A' },
+  flagText: { color: '#FFFFFF', fontSize: 16 },
+  input: { flex: 1, backgroundColor: '#1A2E4A', borderRadius: 12, padding: 16, color: '#FFFFFF', fontSize: 18, borderWidth: 1, borderColor: '#2A3E5A', letterSpacing: 2 },
+  button: { width: '100%', backgroundColor: '#2ECC71', borderRadius: 14, padding: 18, alignItems: 'center', marginBottom: 16 },
+  buttonDisabled: { backgroundColor: '#1A3A2A' },
+  buttonText: { color: '#FFFFFF', fontSize: 16, fontWeight: 'bold' },
+  terms: { color: '#556677', fontSize: 12, textAlign: 'center', lineHeight: 18 },
+  otpRow: { flexDirection: 'row', justifyContent: 'space-between', width: '100%', marginBottom: 32 },
+  otpBox: { width: 48, height: 56, backgroundColor: '#1A2E4A', borderRadius: 12, borderWidth: 2, borderColor: '#2A3E5A', color: '#FFFFFF', fontSize: 24, fontWeight: 'bold' },
+  otpBoxFilled: { borderColor: '#2ECC71' },
+  resend: { color: '#3498DB', fontSize: 14, marginTop: 8 },
+  dashHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 24, paddingTop: 60 },
+  dashGreeting: { color: '#8899AA', fontSize: 14 },
+  dashName: { color: '#FFFFFF', fontSize: 24, fontWeight: 'bold' },
+  avatar: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#2ECC71', alignItems: 'center', justifyContent: 'center' },
+  avatarText: { color: '#FFFFFF', fontSize: 18, fontWeight: 'bold' },
+  statsRow: { flexDirection: 'row', paddingHorizontal: 16, gap: 8, marginBottom: 24 },
+  statCard: { flex: 1, backgroundColor: '#1A2E4A', borderRadius: 12, padding: 12, alignItems: 'center', borderWidth: 1, borderColor: '#2A3E5A' },
+  statNumber: { color: '#FFFFFF', fontSize: 16, fontWeight: 'bold', marginBottom: 4 },
+  statLabel: { color: '#8899AA', fontSize: 11 },
+  sectionTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: 'bold', paddingHorizontal: 24, marginBottom: 12 },
+  propertyCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#1A2E4A', marginHorizontal: 16, marginBottom: 12, borderRadius: 14, padding: 16 },
+  propertyInfo: { flex: 1 },
+  propertyName: { color: '#FFFFFF', fontSize: 16, fontWeight: 'bold', marginBottom: 4 },
+  propertyLocation: { color: '#8899AA', fontSize: 13, marginBottom: 8 },
+  occupancyRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  occupancyBar: { flex: 1, height: 6, backgroundColor: '#0A1628', borderRadius: 3 },
+  occupancyFill: { height: 6, backgroundColor: '#2ECC71', borderRadius: 3 },
+  occupancyText: { color: '#8899AA', fontSize: 12 },
+  arrow: { color: '#8899AA', fontSize: 24 },
+  addButton: { margin: 16, backgroundColor: '#1A2E4A', borderRadius: 14, padding: 16, alignItems: 'center', borderWidth: 2, borderColor: '#2ECC71' },
+  addButtonText: { color: '#2ECC71', fontSize: 16, fontWeight: 'bold' },
+  rentCard: { margin: 16, backgroundColor: '#1A2E4A', borderRadius: 16, padding: 20, borderWidth: 2, borderColor: '#3498DB' },
+  rentCardTop: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 },
+  rentCardLabel: { color: '#8899AA', fontSize: 13 },
+  rentCardDate: { color: '#E74C3C', fontSize: 13 },
+  rentCardAmount: { color: '#FFFFFF', fontSize: 36, fontWeight: 'bold', marginBottom: 4 },
+  rentCardRoom: { color: '#8899AA', fontSize: 14, marginBottom: 16 },
+  payButton: { backgroundColor: '#3498DB', borderRadius: 12, padding: 16, alignItems: 'center' },
+  payButtonText: { color: '#FFFFFF', fontSize: 16, fontWeight: 'bold' },
+  roomCard: { backgroundColor: '#1A2E4A', marginHorizontal: 16, marginBottom: 12, borderRadius: 14, padding: 16 },
+  roomInfo: { flex: 1 },
+  roomHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
+  roomName: { color: '#FFFFFF', fontSize: 16, fontWeight: 'bold' },
+  roomBadge: { backgroundColor: '#1A3A2A', color: '#2ECC71', fontSize: 12, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
+  roomBadgeTaken: { backgroundColor: '#3A1A1A', color: '#E74C3C' },
+  roomProperty: { color: '#8899AA', fontSize: 13, marginBottom: 2 },
+  roomLocation: { color: '#8899AA', fontSize: 13, marginBottom: 8 },
+  roomPrice: { color: '#FFFFFF', fontSize: 18, fontWeight: 'bold' },
+  roomPer: { color: '#8899AA', fontSize: 13, fontWeight: 'normal' },
+  paymentSummary: { margin: 16, backgroundColor: '#1A2E4A', borderRadius: 16, padding: 20, alignItems: 'center', borderWidth: 2, borderColor: '#3498DB' },
+  paymentLabel: { color: '#8899AA', fontSize: 14, marginBottom: 8 },
+  paymentAmount: { color: '#FFFFFF', fontSize: 42, fontWeight: 'bold', marginBottom: 4 },
+  paymentRoom: { color: '#8899AA', fontSize: 14 },
+  momoCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#1A2E4A', marginHorizontal: 16, marginBottom: 10, borderRadius: 14, padding: 16, borderWidth: 2, borderColor: '#2ECC71' },
+  momoCardInactive: { borderColor: '#2A3E5A' },
+  momoIcon: { fontSize: 28, marginRight: 12 },
+  momoInfo: { flex: 1 },
+  momoName: { color: '#FFFFFF', fontSize: 16, fontWeight: 'bold' },
+  momoDesc: { color: '#8899AA', fontSize: 13 },
+  momoCheck: { color: '#2ECC71', fontSize: 20 },
+  momoNumberContainer: { marginHorizontal: 16, marginTop: 8, marginBottom: 16 },
+  confirmPayButton: { margin: 16, backgroundColor: '#2ECC71', borderRadius: 14, padding: 18, alignItems: 'center' },
+  confirmPayText: { color: '#FFFFFF', fontSize: 16, fontWeight: 'bold' },
+  paymentNote: { color: '#556677', fontSize: 12, textAlign: 'center', paddingHorizontal: 24, marginBottom: 32, lineHeight: 18 },
 });

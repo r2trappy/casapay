@@ -1,8 +1,13 @@
-import { useState, useRef } from 'react';
-import { StyleSheet, Text, View, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, ScrollView } from 'react-native';
+import { useState, useRef, useEffect } from 'react';
+import { StyleSheet, Text, View, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator } from 'react-native';
+import { supabase } from './supabase';
 
 type Screen = 'splash' | 'roleSelect' | 'signUp' | 'otp' | 'landlordDashboard' | 'tenantDashboard' | 'payment';
 type Role = 'landlord' | 'tenant' | null;
+
+type Property = { id: number | string; name: string; location: string };
+type Room = { id: number | string; property_id: number | string; name: string; price: number; available: boolean };
+type TenantRoom = Room & { properties: { name: string; location: string } | null };
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>('splash');
@@ -11,9 +16,49 @@ export default function App() {
   const [otp, setOtp] = useState(['', '', '', '', '', '']);
   const inputs = useRef<Array<TextInput | null>>([]);
 
+  const [properties, setProperties] = useState<Property[]>([]);
+  const [landlordRooms, setLandlordRooms] = useState<Room[]>([]);
+  const [landlordLoading, setLandlordLoading] = useState(true);
+
+  const [tenantRooms, setTenantRooms] = useState<TenantRoom[]>([]);
+  const [tenantLoading, setTenantLoading] = useState(true);
+
   setTimeout(() => {
     if (screen === 'splash') setScreen('roleSelect');
   }, 2500);
+
+  useEffect(() => {
+    if (screen !== 'landlordDashboard') return;
+    let cancelled = false;
+    setLandlordLoading(true);
+    (async () => {
+      const [{ data: propsData, error: propsError }, { data: roomsData, error: roomsError }] = await Promise.all([
+        supabase.from('properties').select('*'),
+        supabase.from('rooms').select('*'),
+      ]);
+      if (cancelled) return;
+      if (propsError) console.error(propsError);
+      if (roomsError) console.error(roomsError);
+      setProperties(propsData ?? []);
+      setLandlordRooms(roomsData ?? []);
+      setLandlordLoading(false);
+    })();
+    return () => { cancelled = true; };
+  }, [screen]);
+
+  useEffect(() => {
+    if (screen !== 'tenantDashboard') return;
+    let cancelled = false;
+    setTenantLoading(true);
+    (async () => {
+      const { data, error } = await supabase.from('rooms').select('*, properties(name, location)');
+      if (cancelled) return;
+      if (error) console.error(error);
+      setTenantRooms((data as unknown as TenantRoom[]) ?? []);
+      setTenantLoading(false);
+    })();
+    return () => { cancelled = true; };
+  }, [screen]);
 
   const handleOtpChange = (value: string, index: number) => {
     const newOtp = [...otp];
@@ -96,11 +141,6 @@ export default function App() {
   }
 
   if (screen === 'landlordDashboard') {
-    const properties = [
-      { id: 1, name: 'Sunshine Hostel', location: 'East Legon, Accra', rooms: 12, occupied: 10 },
-      { id: 2, name: 'Green Valley Apartments', location: 'Madina, Accra', rooms: 8, occupied: 6 },
-      { id: 3, name: 'Unity House', location: 'Kasoa, Central', rooms: 6, occupied: 6 },
-    ];
     return (
       <ScrollView style={{ flex: 1, backgroundColor: '#0A1628' }}>
         <View style={s.dashHeader}>
@@ -112,11 +152,11 @@ export default function App() {
         </View>
         <View style={s.statsRow}>
           <View style={s.statCard}>
-            <Text style={s.statNumber}>3</Text>
+            <Text style={s.statNumber}>{properties.length}</Text>
             <Text style={s.statLabel}>Properties</Text>
           </View>
           <View style={s.statCard}>
-            <Text style={s.statNumber}>26</Text>
+            <Text style={s.statNumber}>{landlordRooms.length}</Text>
             <Text style={s.statLabel}>Total Rooms</Text>
           </View>
           <View style={[s.statCard, { borderColor: '#2ECC71' }]}>
@@ -125,21 +165,29 @@ export default function App() {
           </View>
         </View>
         <Text style={s.sectionTitle}>Your Properties</Text>
-        {properties.map(p => (
-          <View key={p.id} style={s.propertyCard}>
-            <View style={s.propertyInfo}>
-              <Text style={s.propertyName}>{p.name}</Text>
-              <Text style={s.propertyLocation}>📍 {p.location}</Text>
-              <View style={s.occupancyRow}>
-                <View style={s.occupancyBar}>
-                  <View style={[s.occupancyFill, { width: `${(p.occupied / p.rooms) * 100}%` as any }]} />
+        {landlordLoading ? (
+          <ActivityIndicator color="#2ECC71" style={{ marginTop: 20 }} />
+        ) : (
+          properties.map(p => {
+            const propRooms = landlordRooms.filter(r => r.property_id === p.id);
+            const occupied = propRooms.filter(r => !r.available).length;
+            return (
+              <View key={p.id} style={s.propertyCard}>
+                <View style={s.propertyInfo}>
+                  <Text style={s.propertyName}>{p.name}</Text>
+                  <Text style={s.propertyLocation}>📍 {p.location}</Text>
+                  <View style={s.occupancyRow}>
+                    <View style={s.occupancyBar}>
+                      <View style={[s.occupancyFill, { width: `${propRooms.length ? (occupied / propRooms.length) * 100 : 0}%` as any }]} />
+                    </View>
+                    <Text style={s.occupancyText}>{occupied}/{propRooms.length}</Text>
+                  </View>
                 </View>
-                <Text style={s.occupancyText}>{p.occupied}/{p.rooms}</Text>
+                <Text style={s.arrow}>›</Text>
               </View>
-            </View>
-            <Text style={s.arrow}>›</Text>
-          </View>
-        ))}
+            );
+          })
+        )}
         <TouchableOpacity style={s.addButton}>
           <Text style={s.addButtonText}>+ Add Property</Text>
         </TouchableOpacity>
@@ -148,11 +196,6 @@ export default function App() {
   }
 
   if (screen === 'tenantDashboard') {
-    const rooms = [
-      { id: 1, name: 'Room 4B', property: 'Sunshine Hostel', location: 'East Legon, Accra', price: 800, available: true },
-      { id: 2, name: 'Room 2A', property: 'Green Valley Apartments', location: 'Madina, Accra', price: 650, available: true },
-      { id: 3, name: 'Room 1C', property: 'Unity House', location: 'Kasoa, Central', price: 500, available: false },
-    ];
     return (
       <ScrollView style={{ flex: 1, backgroundColor: '#0A1628' }}>
         <View style={s.dashHeader}>
@@ -176,21 +219,25 @@ export default function App() {
           </TouchableOpacity>
         </View>
         <Text style={s.sectionTitle}>Available Rooms</Text>
-        {rooms.map(r => (
-          <View key={r.id} style={s.roomCard}>
-            <View style={s.roomInfo}>
-              <View style={s.roomHeader}>
-                <Text style={s.roomName}>{r.name}</Text>
-                <Text style={[s.roomBadge, !r.available && s.roomBadgeTaken]}>
-                  {r.available ? 'Available' : 'Taken'}
-                </Text>
+        {tenantLoading ? (
+          <ActivityIndicator color="#3498DB" style={{ marginTop: 20 }} />
+        ) : (
+          tenantRooms.map(r => (
+            <View key={r.id} style={s.roomCard}>
+              <View style={s.roomInfo}>
+                <View style={s.roomHeader}>
+                  <Text style={s.roomName}>{r.name}</Text>
+                  <Text style={[s.roomBadge, !r.available && s.roomBadgeTaken]}>
+                    {r.available ? 'Available' : 'Taken'}
+                  </Text>
+                </View>
+                <Text style={s.roomProperty}>🏠 {r.properties?.name ?? 'Unknown property'}</Text>
+                <Text style={s.roomLocation}>📍 {r.properties?.location ?? ''}</Text>
+                <Text style={s.roomPrice}>GH₵ {r.price}<Text style={s.roomPer}>/month</Text></Text>
               </View>
-              <Text style={s.roomProperty}>🏠 {r.property}</Text>
-              <Text style={s.roomLocation}>📍 {r.location}</Text>
-              <Text style={s.roomPrice}>GH₵ {r.price}<Text style={s.roomPer}>/month</Text></Text>
             </View>
-          </View>
-        ))}
+          ))
+        )}
       </ScrollView>
     );
   }

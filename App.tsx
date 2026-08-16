@@ -6,7 +6,7 @@ type Screen = 'splash' | 'roleSelect' | 'signUp' | 'otp' | 'landlordDashboard' |
 type Role = 'landlord' | 'tenant' | null;
 
 type Property = { id: number | string; name: string; location: string };
-type Room = { id: number | string; property_id: number | string; name: string; price: number; available: boolean };
+type Room = { id: number | string; property_id: number | string; room_number: string; rent_amount: number; is_occupied: boolean };
 type TenantRoom = Room & { properties: { name: string; location: string } | null };
 
 export default function App() {
@@ -170,7 +170,7 @@ export default function App() {
         ) : (
           properties.map(p => {
             const propRooms = landlordRooms.filter(r => r.property_id === p.id);
-            const occupied = propRooms.filter(r => !r.available).length;
+            const occupied = propRooms.filter(r => r.is_occupied).length;
             return (
               <View key={p.id} style={s.propertyCard}>
                 <View style={s.propertyInfo}>
@@ -226,14 +226,14 @@ export default function App() {
             <View key={r.id} style={s.roomCard}>
               <View style={s.roomInfo}>
                 <View style={s.roomHeader}>
-                  <Text style={s.roomName}>{r.name}</Text>
-                  <Text style={[s.roomBadge, !r.available && s.roomBadgeTaken]}>
-                    {r.available ? 'Available' : 'Taken'}
+                  <Text style={s.roomName}>Room {r.room_number}</Text>
+                  <Text style={[s.roomBadge, r.is_occupied && s.roomBadgeTaken]}>
+                    {r.is_occupied ? 'Taken' : 'Available'}
                   </Text>
                 </View>
                 <Text style={s.roomProperty}>🏠 {r.properties?.name ?? 'Unknown property'}</Text>
                 <Text style={s.roomLocation}>📍 {r.properties?.location ?? ''}</Text>
-                <Text style={s.roomPrice}>GH₵ {r.price}<Text style={s.roomPer}>/month</Text></Text>
+                <Text style={s.roomPrice}>GH₵ {r.rent_amount}<Text style={s.roomPer}>/month</Text></Text>
               </View>
             </View>
           ))

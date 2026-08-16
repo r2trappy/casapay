@@ -6,7 +6,7 @@ import { supabase } from './supabase';
 // Stand-in for auth.uid() until real phone auth is wired up.
 const TEMP_LANDLORD_ID = 'e6f5d2dc-7619-42a6-abe6-bcc65493b38d';
 
-type Screen = 'splash' | 'roleSelect' | 'signUp' | 'otp' | 'landlordDashboard' | 'tenantDashboard' | 'payment' | 'addProperty';
+type Screen = 'splash' | 'roleSelect' | 'signUp' | 'otp' | 'landlordDashboard' | 'tenantDashboard' | 'payment' | 'addProperty' | 'propertyDetail';
 type Role = 'landlord' | 'tenant' | null;
 
 type Property = { id: number | string; name: string; location: string; photo_url: string | null };
@@ -37,37 +37,55 @@ export default function App() {
   const [addPropertySaving, setAddPropertySaving] = useState(false);
   const [addPropertyError, setAddPropertyError] = useState('');
 
+  const [selectedPropertyId, setSelectedPropertyId] = useState<string | number | null>(null);
+  const [editPropertyName, setEditPropertyName] = useState('');
+  const [editPropertyLocation, setEditPropertyLocation] = useState('');
+  const [editPropertyPhotoUri, setEditPropertyPhotoUri] = useState('');
+  const [editPropertyPhotoUrl, setEditPropertyPhotoUrl] = useState('');
+  const [editPropertySaving, setEditPropertySaving] = useState(false);
+  const [editPropertyError, setEditPropertyError] = useState('');
+  const [editRooms, setEditRooms] = useState<Room[]>([]);
+  const [savingRoomId, setSavingRoomId] = useState<string | number | null>(null);
+  const [confirmDeleteRoomId, setConfirmDeleteRoomId] = useState<string | number | null>(null);
+  const [newRoomNumber, setNewRoomNumber] = useState('');
+  const [newRoomRent, setNewRoomRent] = useState('');
+  const [addingRoom, setAddingRoom] = useState(false);
+
   setTimeout(() => {
     if (screen === 'splash') setScreen('roleSelect');
   }, 2500);
+
+  const fetchLandlordData = async (): Promise<{ properties: Property[]; rooms: Room[] }> => {
+    const { data: propsData, error: propsError } = await supabase
+      .from('properties')
+      .select('*')
+      .eq('landlord_id', TEMP_LANDLORD_ID);
+    if (propsError) console.error(propsError);
+    const fetchedProperties = propsData ?? [];
+    setProperties(fetchedProperties);
+
+    if (fetchedProperties.length === 0) {
+      setLandlordRooms([]);
+      return { properties: fetchedProperties, rooms: [] };
+    }
+
+    const { data: roomsData, error: roomsError } = await supabase
+      .from('rooms')
+      .select('*')
+      .in('property_id', fetchedProperties.map(p => p.id));
+    if (roomsError) console.error(roomsError);
+    const fetchedRooms = roomsData ?? [];
+    setLandlordRooms(fetchedRooms);
+    return { properties: fetchedProperties, rooms: fetchedRooms };
+  };
 
   useEffect(() => {
     if (screen !== 'landlordDashboard') return;
     let cancelled = false;
     setLandlordLoading(true);
     (async () => {
-      const { data: propsData, error: propsError } = await supabase
-        .from('properties')
-        .select('*')
-        .eq('landlord_id', TEMP_LANDLORD_ID);
+      await fetchLandlordData();
       if (cancelled) return;
-      if (propsError) console.error(propsError);
-      const properties = propsData ?? [];
-      setProperties(properties);
-
-      if (properties.length === 0) {
-        setLandlordRooms([]);
-        setLandlordLoading(false);
-        return;
-      }
-
-      const { data: roomsData, error: roomsError } = await supabase
-        .from('rooms')
-        .select('*')
-        .in('property_id', properties.map(p => p.id));
-      if (cancelled) return;
-      if (roomsError) console.error(roomsError);
-      setLandlordRooms(roomsData ?? []);
       setLandlordLoading(false);
     })();
     return () => { cancelled = true; };
@@ -87,34 +105,57 @@ export default function App() {
     return () => { cancelled = true; };
   }, [screen]);
 
-  const handlePickPhoto = async () => {
+  // Launches the picker, uploads the chosen image to Supabase Storage, and
+  // returns its public URL. Callers own their own preview/error/loading state.
+  const pickAndUploadPhoto = async (): Promise<string | null> => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
-      setAddPropertyError('Photo library permission is required to add a photo.');
-      return;
+      throw new Error('Photo library permission is required to add a photo.');
     }
     const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.7 });
-    if (result.canceled) return;
+    if (result.canceled) return null;
 
     const uri = result.assets[0].uri;
-    setNewPropertyPhotoUri(uri);
+    const response = await fetch(uri);
+    const blob = await response.blob();
+    const mimeToExt: Record<string, string> = { 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/jpeg': 'jpg' };
+    const fileExt = mimeToExt[blob.type] ?? 'jpg';
+    const fileName = `${Date.now()}.${fileExt}`;
+    const { error: uploadError } = await supabase.storage
+      .from('property-photos')
+      .upload(fileName, blob, { contentType: blob.type || 'image/jpeg' });
+    if (uploadError) throw uploadError;
+    const { data: urlData } = supabase.storage.from('property-photos').getPublicUrl(fileName);
+    return urlData.publicUrl;
+  };
+
+  const handlePickPhoto = async () => {
     setAddPropertyError('');
     setPhotoUploading(true);
     try {
-      const response = await fetch(uri);
-      const blob = await response.blob();
-      const mimeToExt: Record<string, string> = { 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/jpeg': 'jpg' };
-      const fileExt = mimeToExt[blob.type] ?? 'jpg';
-      const fileName = `${Date.now()}.${fileExt}`;
-      const { error: uploadError } = await supabase.storage
-        .from('property-photos')
-        .upload(fileName, blob, { contentType: blob.type || 'image/jpeg' });
-      if (uploadError) throw uploadError;
-      const { data: urlData } = supabase.storage.from('property-photos').getPublicUrl(fileName);
-      setNewPropertyPhotoUrl(urlData.publicUrl);
+      const url = await pickAndUploadPhoto();
+      if (url) {
+        setNewPropertyPhotoUri(url);
+        setNewPropertyPhotoUrl(url);
+      }
     } catch (err) {
       setAddPropertyError(err instanceof Error ? err.message : 'Failed to upload photo');
-      setNewPropertyPhotoUri('');
+    } finally {
+      setPhotoUploading(false);
+    }
+  };
+
+  const handlePickPhotoForEdit = async () => {
+    setEditPropertyError('');
+    setPhotoUploading(true);
+    try {
+      const url = await pickAndUploadPhoto();
+      if (url) {
+        setEditPropertyPhotoUri(url);
+        setEditPropertyPhotoUrl(url);
+      }
+    } catch (err) {
+      setEditPropertyError(err instanceof Error ? err.message : 'Failed to upload photo');
     } finally {
       setPhotoUploading(false);
     }
@@ -161,6 +202,104 @@ export default function App() {
     setNewPropertyPhotoUri('');
     setNewPropertyPhotoUrl('');
     setScreen('landlordDashboard');
+  };
+
+  const openPropertyDetail = (property: Property) => {
+    setSelectedPropertyId(property.id);
+    setEditPropertyName(property.name);
+    setEditPropertyLocation(property.location);
+    setEditPropertyPhotoUri(property.photo_url ?? '');
+    setEditPropertyPhotoUrl(property.photo_url ?? '');
+    setEditPropertyError('');
+    setEditRooms(landlordRooms.filter(r => r.property_id === property.id));
+    setNewRoomNumber('');
+    setNewRoomRent('');
+    setConfirmDeleteRoomId(null);
+    setScreen('propertyDetail');
+  };
+
+  const handleSaveProperty = async () => {
+    if (!selectedPropertyId) return;
+    setEditPropertyError('');
+    setEditPropertySaving(true);
+    const { error } = await supabase
+      .from('properties')
+      .update({
+        name: editPropertyName.trim(),
+        location: editPropertyLocation.trim(),
+        photo_url: editPropertyPhotoUrl || null,
+      })
+      .eq('id', selectedPropertyId);
+    setEditPropertySaving(false);
+    if (error) {
+      setEditPropertyError(error.message);
+      return;
+    }
+    await fetchLandlordData();
+  };
+
+  const refreshEditRooms = async () => {
+    const { rooms } = await fetchLandlordData();
+    setEditRooms(rooms.filter(r => r.property_id === selectedPropertyId));
+  };
+
+  const updateEditRoomField = (roomId: string | number, field: 'room_number' | 'rent_amount', value: string) => {
+    setEditRooms(prev => prev.map(r => {
+      if (r.id !== roomId) return r;
+      return field === 'room_number' ? { ...r, room_number: value } : { ...r, rent_amount: Number(value) || 0 };
+    }));
+  };
+
+  const toggleEditRoomOccupied = (roomId: string | number) => {
+    setEditRooms(prev => prev.map(r => (r.id === roomId ? { ...r, is_occupied: !r.is_occupied } : r)));
+  };
+
+  const handleSaveRoom = async (room: Room) => {
+    setSavingRoomId(room.id);
+    setEditPropertyError('');
+    const { error } = await supabase
+      .from('rooms')
+      .update({ room_number: room.room_number, rent_amount: room.rent_amount, is_occupied: room.is_occupied })
+      .eq('id', room.id);
+    setSavingRoomId(null);
+    if (error) {
+      setEditPropertyError(error.message);
+      return;
+    }
+    await refreshEditRooms();
+  };
+
+  const handleDeleteRoom = async (room: Room) => {
+    setSavingRoomId(room.id);
+    setEditPropertyError('');
+    const { error } = await supabase.from('rooms').delete().eq('id', room.id);
+    setSavingRoomId(null);
+    setConfirmDeleteRoomId(null);
+    if (error) {
+      setEditPropertyError(error.message);
+      return;
+    }
+    await refreshEditRooms();
+  };
+
+  const handleAddRoom = async () => {
+    if (!selectedPropertyId) return;
+    setAddingRoom(true);
+    setEditPropertyError('');
+    const { error } = await supabase.from('rooms').insert({
+      property_id: selectedPropertyId,
+      room_number: newRoomNumber.trim(),
+      rent_amount: parseFloat(newRoomRent),
+      is_occupied: false,
+    });
+    setAddingRoom(false);
+    if (error) {
+      setEditPropertyError(error.message);
+      return;
+    }
+    setNewRoomNumber('');
+    setNewRoomRent('');
+    await refreshEditRooms();
   };
 
   const handleOtpChange = (value: string, index: number) => {
@@ -275,7 +414,7 @@ export default function App() {
             const propRooms = landlordRooms.filter(r => r.property_id === p.id);
             const occupied = propRooms.filter(r => r.is_occupied).length;
             return (
-              <View key={p.id} style={s.propertyCard}>
+              <TouchableOpacity key={p.id} style={s.propertyCard} onPress={() => openPropertyDetail(p)}>
                 {p.photo_url ? (
                   <Image source={{ uri: p.photo_url }} style={s.propertyThumb} />
                 ) : (
@@ -292,7 +431,7 @@ export default function App() {
                   </View>
                 </View>
                 <Text style={s.arrow}>›</Text>
-              </View>
+              </TouchableOpacity>
             );
           })
         )}
@@ -363,6 +502,112 @@ export default function App() {
           >
             <Text style={s.buttonText}>{addPropertySaving ? 'Saving…' : 'Save Property'}</Text>
           </TouchableOpacity>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    );
+  }
+
+  if (screen === 'propertyDetail') {
+    return (
+      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('landlordDashboard')}>
+          <Text style={s.backText}>← Back</Text>
+        </TouchableOpacity>
+        <ScrollView style={{ flex: 1, width: '100%' }} contentContainerStyle={{ alignItems: 'center', paddingTop: 60, paddingBottom: 40 }}>
+          <Text style={s.heading}>Edit Property</Text>
+
+          <TouchableOpacity style={s.photoPicker} onPress={handlePickPhotoForEdit} disabled={photoUploading}>
+            {editPropertyPhotoUri ? (
+              <Image source={{ uri: editPropertyPhotoUri }} style={s.photoPickerPreview} />
+            ) : (
+              <Text style={s.photoPickerIcon}>📷</Text>
+            )}
+            <Text style={s.photoPickerText}>{photoUploading ? 'Uploading…' : 'Change Photo'}</Text>
+          </TouchableOpacity>
+
+          <View style={s.inputContainer}>
+            <Text style={s.inputLabel}>Property Name</Text>
+            <TextInput style={s.input} placeholderTextColor="#556677" value={editPropertyName} onChangeText={setEditPropertyName} />
+          </View>
+          <View style={s.inputContainer}>
+            <Text style={s.inputLabel}>Location</Text>
+            <TextInput style={s.input} placeholderTextColor="#556677" value={editPropertyLocation} onChangeText={setEditPropertyLocation} />
+          </View>
+          {editPropertyError ? <Text style={s.errorText}>{editPropertyError}</Text> : null}
+          <TouchableOpacity
+            style={[s.button, (editPropertySaving || photoUploading || !editPropertyName.trim() || !editPropertyLocation.trim()) && s.buttonDisabled]}
+            disabled={editPropertySaving || photoUploading || !editPropertyName.trim() || !editPropertyLocation.trim()}
+            onPress={handleSaveProperty}
+          >
+            <Text style={s.buttonText}>{editPropertySaving ? 'Saving…' : 'Save Changes'}</Text>
+          </TouchableOpacity>
+
+          <Text style={[s.sectionTitle, { paddingHorizontal: 0, alignSelf: 'flex-start' }]}>Rooms</Text>
+          {editRooms.map(room => (
+            <View key={room.id} style={s.roomEditRow}>
+              <View style={s.roomEditFields}>
+                <TextInput
+                  style={s.roomEditInput}
+                  value={room.room_number}
+                  onChangeText={v => updateEditRoomField(room.id, 'room_number', v)}
+                  placeholder="No."
+                  placeholderTextColor="#556677"
+                />
+                <TextInput
+                  style={s.roomEditInput}
+                  value={String(room.rent_amount)}
+                  onChangeText={v => updateEditRoomField(room.id, 'rent_amount', v)}
+                  keyboardType="decimal-pad"
+                  placeholder="Rent"
+                  placeholderTextColor="#556677"
+                />
+              </View>
+              {confirmDeleteRoomId === room.id ? (
+                <View>
+                  <Text style={s.confirmDeleteText}>Remove Room {room.room_number}? This can't be undone.</Text>
+                  <View style={s.roomEditActions}>
+                    <TouchableOpacity style={s.roomEditSaveBtn} onPress={() => setConfirmDeleteRoomId(null)}>
+                      <Text style={s.roomEditSaveBtnText}>Cancel</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={s.roomEditDeleteBtn} onPress={() => handleDeleteRoom(room)} disabled={savingRoomId === room.id}>
+                      <Text style={s.roomEditDeleteBtnText}>{savingRoomId === room.id ? '…' : 'Confirm Delete'}</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              ) : (
+                <View style={s.roomEditActions}>
+                  <TouchableOpacity
+                    style={[s.roomEditToggle, room.is_occupied && s.roomEditToggleTaken]}
+                    onPress={() => toggleEditRoomOccupied(room.id)}
+                  >
+                    <Text style={[s.roomEditToggleText, room.is_occupied && s.roomEditToggleTextTaken]}>
+                      {room.is_occupied ? 'Taken' : 'Available'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={s.roomEditSaveBtn} onPress={() => handleSaveRoom(room)} disabled={savingRoomId === room.id}>
+                    <Text style={s.roomEditSaveBtnText}>{savingRoomId === room.id ? '…' : 'Save'}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={s.roomEditDeleteBtn} onPress={() => setConfirmDeleteRoomId(room.id)} disabled={savingRoomId === room.id}>
+                    <Text style={s.roomEditDeleteBtnText}>Delete</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+            </View>
+          ))}
+
+          <View style={s.addRoomRow}>
+            <View style={s.roomEditFields}>
+              <TextInput style={s.roomEditInput} value={newRoomNumber} onChangeText={setNewRoomNumber} placeholder="No." placeholderTextColor="#556677" />
+              <TextInput style={s.roomEditInput} value={newRoomRent} onChangeText={setNewRoomRent} keyboardType="decimal-pad" placeholder="Rent" placeholderTextColor="#556677" />
+            </View>
+            <TouchableOpacity
+              style={[s.addRoomBtn, (addingRoom || !newRoomNumber.trim() || !(parseFloat(newRoomRent) > 0)) && s.buttonDisabled]}
+              disabled={addingRoom || !newRoomNumber.trim() || !(parseFloat(newRoomRent) > 0)}
+              onPress={handleAddRoom}
+            >
+              <Text style={s.addRoomBtnText}>{addingRoom ? '…' : '+ Add Room'}</Text>
+            </TouchableOpacity>
+          </View>
         </ScrollView>
       </KeyboardAvoidingView>
     );
@@ -529,6 +774,22 @@ const s = StyleSheet.create({
   arrow: { color: '#8899AA', fontSize: 24 },
   addButton: { margin: 16, backgroundColor: '#1A2E4A', borderRadius: 14, padding: 16, alignItems: 'center', borderWidth: 2, borderColor: '#2ECC71' },
   addButtonText: { color: '#2ECC71', fontSize: 16, fontWeight: 'bold' },
+  roomEditRow: { width: '100%', backgroundColor: '#1A2E4A', borderRadius: 14, padding: 12, marginBottom: 10 },
+  roomEditFields: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
+  roomEditInput: { flex: 1, backgroundColor: '#0A1628', borderRadius: 10, padding: 10, color: '#FFFFFF', fontSize: 14, borderWidth: 1, borderColor: '#2A3E5A' },
+  roomEditToggle: { flex: 1, backgroundColor: '#1A3A2A', borderRadius: 10, paddingVertical: 8, alignItems: 'center' },
+  roomEditToggleTaken: { backgroundColor: '#3A1A1A' },
+  roomEditToggleText: { color: '#2ECC71', fontSize: 12, fontWeight: 'bold' },
+  roomEditToggleTextTaken: { color: '#E74C3C' },
+  roomEditActions: { flexDirection: 'row', gap: 8 },
+  confirmDeleteText: { color: '#E74C3C', fontSize: 13, marginBottom: 8 },
+  roomEditSaveBtn: { flex: 1, backgroundColor: '#2ECC71', borderRadius: 10, paddingVertical: 8, alignItems: 'center' },
+  roomEditSaveBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: 'bold' },
+  roomEditDeleteBtn: { flex: 1, backgroundColor: 'transparent', borderRadius: 10, paddingVertical: 8, alignItems: 'center', borderWidth: 1, borderColor: '#E74C3C' },
+  roomEditDeleteBtnText: { color: '#E74C3C', fontSize: 13, fontWeight: 'bold' },
+  addRoomRow: { width: '100%', backgroundColor: '#1A2E4A', borderRadius: 14, padding: 12, marginTop: 8, borderWidth: 2, borderColor: '#2ECC71', borderStyle: 'dashed' },
+  addRoomBtn: { backgroundColor: '#2ECC71', borderRadius: 10, paddingVertical: 12, alignItems: 'center' },
+  addRoomBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: 'bold' },
   rentCard: { margin: 16, backgroundColor: '#1A2E4A', borderRadius: 16, padding: 20, borderWidth: 2, borderColor: '#3498DB' },
   rentCardTop: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 },
   rentCardLabel: { color: '#8899AA', fontSize: 13 },

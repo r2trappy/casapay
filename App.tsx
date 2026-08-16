@@ -10,8 +10,17 @@ type Screen = 'splash' | 'roleSelect' | 'signUp' | 'otp' | 'landlordDashboard' |
 type Role = 'landlord' | 'tenant' | null;
 
 type Property = { id: number | string; name: string; location: string; photo_url: string | null };
-type Room = { id: number | string; property_id: number | string; room_number: string; rent_amount: number; is_occupied: boolean };
+type Room = {
+  id: number | string;
+  property_id: number | string;
+  room_number: string;
+  rent_amount: number;
+  is_occupied: boolean;
+  tenant_name: string | null;
+  tenant_phone: string | null;
+};
 type TenantRoom = Room & { properties: { name: string; location: string; photo_url: string | null } | null };
+type RoomRequest = { id: number | string; room_id: number | string; tenant_name: string; tenant_phone: string; status: string; created_at: string };
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>('splash');
@@ -50,6 +59,15 @@ export default function App() {
   const [newRoomNumber, setNewRoomNumber] = useState('');
   const [newRoomRent, setNewRoomRent] = useState('');
   const [addingRoom, setAddingRoom] = useState(false);
+  const [roomRequests, setRoomRequests] = useState<RoomRequest[]>([]);
+  const [requestActionId, setRequestActionId] = useState<string | number | null>(null);
+
+  const [requestFormRoomId, setRequestFormRoomId] = useState<string | number | null>(null);
+  const [requestTenantName, setRequestTenantName] = useState('');
+  const [requestTenantPhone, setRequestTenantPhone] = useState('');
+  const [requestSubmitting, setRequestSubmitting] = useState(false);
+  const [requestError, setRequestError] = useState('');
+  const [sentRequestRoomIds, setSentRequestRoomIds] = useState<Set<string | number>>(new Set());
 
   setTimeout(() => {
     if (screen === 'splash') setScreen('roleSelect');
@@ -204,18 +222,36 @@ export default function App() {
     setScreen('landlordDashboard');
   };
 
-  const openPropertyDetail = (property: Property) => {
+  const fetchPendingRequests = async (roomIds: (string | number)[]): Promise<RoomRequest[]> => {
+    if (roomIds.length === 0) {
+      setRoomRequests([]);
+      return [];
+    }
+    const { data, error } = await supabase
+      .from('room_requests')
+      .select('*')
+      .eq('status', 'pending')
+      .in('room_id', roomIds);
+    if (error) console.error(error);
+    const requests = data ?? [];
+    setRoomRequests(requests);
+    return requests;
+  };
+
+  const openPropertyDetail = async (property: Property) => {
     setSelectedPropertyId(property.id);
     setEditPropertyName(property.name);
     setEditPropertyLocation(property.location);
     setEditPropertyPhotoUri(property.photo_url ?? '');
     setEditPropertyPhotoUrl(property.photo_url ?? '');
     setEditPropertyError('');
-    setEditRooms(landlordRooms.filter(r => r.property_id === property.id));
+    const rooms = landlordRooms.filter(r => r.property_id === property.id);
+    setEditRooms(rooms);
     setNewRoomNumber('');
     setNewRoomRent('');
     setConfirmDeleteRoomId(null);
     setScreen('propertyDetail');
+    await fetchPendingRequests(rooms.map(r => r.id));
   };
 
   const handleSaveProperty = async () => {
@@ -240,7 +276,9 @@ export default function App() {
 
   const refreshEditRooms = async () => {
     const { rooms } = await fetchLandlordData();
-    setEditRooms(rooms.filter(r => r.property_id === selectedPropertyId));
+    const propertyRooms = rooms.filter(r => r.property_id === selectedPropertyId);
+    setEditRooms(propertyRooms);
+    await fetchPendingRequests(propertyRooms.map(r => r.id));
   };
 
   const updateEditRoomField = (roomId: string | number, field: 'room_number' | 'rent_amount', value: string) => {
@@ -259,9 +297,49 @@ export default function App() {
     setEditPropertyError('');
     const { error } = await supabase
       .from('rooms')
-      .update({ room_number: room.room_number, rent_amount: room.rent_amount, is_occupied: room.is_occupied })
+      .update({
+        room_number: room.room_number,
+        rent_amount: room.rent_amount,
+        is_occupied: room.is_occupied,
+        // Marking a room vacant again clears any stale assigned-tenant info.
+        tenant_name: room.is_occupied ? room.tenant_name : null,
+        tenant_phone: room.is_occupied ? room.tenant_phone : null,
+      })
       .eq('id', room.id);
     setSavingRoomId(null);
+    if (error) {
+      setEditPropertyError(error.message);
+      return;
+    }
+    await refreshEditRooms();
+  };
+
+  const handleApproveRequest = async (request: RoomRequest) => {
+    setRequestActionId(request.id);
+    setEditPropertyError('');
+    const { error: roomError } = await supabase
+      .from('rooms')
+      .update({ is_occupied: true, tenant_name: request.tenant_name, tenant_phone: request.tenant_phone })
+      .eq('id', request.room_id);
+    if (roomError) {
+      setRequestActionId(null);
+      setEditPropertyError(roomError.message);
+      return;
+    }
+    const { error: reqError } = await supabase.from('room_requests').update({ status: 'approved' }).eq('id', request.id);
+    setRequestActionId(null);
+    if (reqError) {
+      setEditPropertyError(reqError.message);
+      return;
+    }
+    await refreshEditRooms();
+  };
+
+  const handleDeclineRequest = async (request: RoomRequest) => {
+    setRequestActionId(request.id);
+    setEditPropertyError('');
+    const { error } = await supabase.from('room_requests').update({ status: 'declined' }).eq('id', request.id);
+    setRequestActionId(null);
     if (error) {
       setEditPropertyError(error.message);
       return;
@@ -300,6 +378,25 @@ export default function App() {
     setNewRoomNumber('');
     setNewRoomRent('');
     await refreshEditRooms();
+  };
+
+  const handleSendRequest = async (roomId: string | number) => {
+    setRequestSubmitting(true);
+    setRequestError('');
+    const { error } = await supabase.from('room_requests').insert({
+      room_id: roomId,
+      tenant_name: requestTenantName.trim(),
+      tenant_phone: requestTenantPhone.trim(),
+    });
+    setRequestSubmitting(false);
+    if (error) {
+      setRequestError(error.message);
+      return;
+    }
+    setSentRequestRoomIds(prev => new Set(prev).add(roomId));
+    setRequestFormRoomId(null);
+    setRequestTenantName('');
+    setRequestTenantPhone('');
   };
 
   const handleOtpChange = (value: string, index: number) => {
@@ -562,6 +659,29 @@ export default function App() {
                   placeholderTextColor="#556677"
                 />
               </View>
+
+              {room.is_occupied && room.tenant_name ? (
+                <Text style={s.roomTenantInfo}>🧑 {room.tenant_name} · {room.tenant_phone}</Text>
+              ) : null}
+
+              {!room.is_occupied && roomRequests.filter(rq => rq.room_id === room.id).length > 0 ? (
+                <View style={s.requestsList}>
+                  {roomRequests.filter(rq => rq.room_id === room.id).map(rq => (
+                    <View key={rq.id} style={s.requestRow}>
+                      <Text style={s.requestText}>📩 {rq.tenant_name} · {rq.tenant_phone}</Text>
+                      <View style={s.roomEditActions}>
+                        <TouchableOpacity style={s.roomEditSaveBtn} onPress={() => handleApproveRequest(rq)} disabled={requestActionId === rq.id}>
+                          <Text style={s.roomEditSaveBtnText}>{requestActionId === rq.id ? '…' : 'Approve'}</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity style={s.roomEditDeleteBtn} onPress={() => handleDeclineRequest(rq)} disabled={requestActionId === rq.id}>
+                          <Text style={s.roomEditDeleteBtnText}>Decline</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+
               {confirmDeleteRoomId === room.id ? (
                 <View>
                   <Text style={s.confirmDeleteText}>Remove Room {room.room_number}? This can't be undone.</Text>
@@ -655,6 +775,37 @@ export default function App() {
                 <Text style={s.roomProperty}>🏠 {r.properties?.name ?? 'Unknown property'}</Text>
                 <Text style={s.roomLocation}>📍 {r.properties?.location ?? ''}</Text>
                 <Text style={s.roomPrice}>GH₵ {r.rent_amount}<Text style={s.roomPer}>/month</Text></Text>
+
+                {!r.is_occupied ? (
+                  sentRequestRoomIds.has(r.id) ? (
+                    <Text style={s.requestSentText}>✓ Request Sent</Text>
+                  ) : requestFormRoomId === r.id ? (
+                    <View style={s.requestForm}>
+                      <TextInput style={s.roomEditInput} placeholder="Your Name" placeholderTextColor="#556677" value={requestTenantName} onChangeText={setRequestTenantName} />
+                      <TextInput style={s.roomEditInput} placeholder="Phone Number" placeholderTextColor="#556677" keyboardType="phone-pad" value={requestTenantPhone} onChangeText={setRequestTenantPhone} />
+                      {requestError ? <Text style={s.errorText}>{requestError}</Text> : null}
+                      <View style={s.roomEditActions}>
+                        <TouchableOpacity
+                          style={s.roomEditSaveBtn}
+                          onPress={() => handleSendRequest(r.id)}
+                          disabled={requestSubmitting || !requestTenantName.trim() || !requestTenantPhone.trim()}
+                        >
+                          <Text style={s.roomEditSaveBtnText}>{requestSubmitting ? 'Sending…' : 'Send Request'}</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity style={s.roomEditDeleteBtn} onPress={() => { setRequestFormRoomId(null); setRequestError(''); }}>
+                          <Text style={s.roomEditDeleteBtnText}>Cancel</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  ) : (
+                    <TouchableOpacity
+                      style={s.requestButton}
+                      onPress={() => { setRequestFormRoomId(r.id); setRequestTenantName(''); setRequestTenantPhone(''); setRequestError(''); }}
+                    >
+                      <Text style={s.requestButtonText}>Request to Rent</Text>
+                    </TouchableOpacity>
+                  )
+                ) : null}
               </View>
             </View>
           ))
@@ -790,6 +941,14 @@ const s = StyleSheet.create({
   addRoomRow: { width: '100%', backgroundColor: '#1A2E4A', borderRadius: 14, padding: 12, marginTop: 8, borderWidth: 2, borderColor: '#2ECC71', borderStyle: 'dashed' },
   addRoomBtn: { backgroundColor: '#2ECC71', borderRadius: 10, paddingVertical: 12, alignItems: 'center' },
   addRoomBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: 'bold' },
+  roomTenantInfo: { color: '#3498DB', fontSize: 12, marginBottom: 8 },
+  requestsList: { marginBottom: 8, gap: 8 },
+  requestRow: { backgroundColor: '#0A1628', borderRadius: 10, padding: 10 },
+  requestText: { color: '#FFFFFF', fontSize: 12, marginBottom: 6 },
+  requestButton: { marginTop: 10, backgroundColor: '#3498DB', borderRadius: 10, paddingVertical: 10, alignItems: 'center' },
+  requestButtonText: { color: '#FFFFFF', fontSize: 13, fontWeight: 'bold' },
+  requestSentText: { marginTop: 10, color: '#2ECC71', fontSize: 13, fontWeight: 'bold' },
+  requestForm: { marginTop: 10, gap: 8 },
   rentCard: { margin: 16, backgroundColor: '#1A2E4A', borderRadius: 16, padding: 20, borderWidth: 2, borderColor: '#3498DB' },
   rentCardTop: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 },
   rentCardLabel: { color: '#8899AA', fontSize: 13 },

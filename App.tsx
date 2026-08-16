@@ -2,7 +2,10 @@ import { useState, useRef, useEffect } from 'react';
 import { StyleSheet, Text, View, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator } from 'react-native';
 import { supabase } from './supabase';
 
-type Screen = 'splash' | 'roleSelect' | 'signUp' | 'otp' | 'landlordDashboard' | 'tenantDashboard' | 'payment';
+// Stand-in for auth.uid() until real phone auth is wired up.
+const TEMP_LANDLORD_ID = 'e6f5d2dc-7619-42a6-abe6-bcc65493b38d';
+
+type Screen = 'splash' | 'roleSelect' | 'signUp' | 'otp' | 'landlordDashboard' | 'tenantDashboard' | 'payment' | 'addProperty';
 type Role = 'landlord' | 'tenant' | null;
 
 type Property = { id: number | string; name: string; location: string };
@@ -23,6 +26,11 @@ export default function App() {
   const [tenantRooms, setTenantRooms] = useState<TenantRoom[]>([]);
   const [tenantLoading, setTenantLoading] = useState(true);
 
+  const [newPropertyName, setNewPropertyName] = useState('');
+  const [newPropertyLocation, setNewPropertyLocation] = useState('');
+  const [addPropertySaving, setAddPropertySaving] = useState(false);
+  const [addPropertyError, setAddPropertyError] = useState('');
+
   setTimeout(() => {
     if (screen === 'splash') setScreen('roleSelect');
   }, 2500);
@@ -32,14 +40,27 @@ export default function App() {
     let cancelled = false;
     setLandlordLoading(true);
     (async () => {
-      const [{ data: propsData, error: propsError }, { data: roomsData, error: roomsError }] = await Promise.all([
-        supabase.from('properties').select('*'),
-        supabase.from('rooms').select('*'),
-      ]);
+      const { data: propsData, error: propsError } = await supabase
+        .from('properties')
+        .select('*')
+        .eq('landlord_id', TEMP_LANDLORD_ID);
       if (cancelled) return;
       if (propsError) console.error(propsError);
+      const properties = propsData ?? [];
+      setProperties(properties);
+
+      if (properties.length === 0) {
+        setLandlordRooms([]);
+        setLandlordLoading(false);
+        return;
+      }
+
+      const { data: roomsData, error: roomsError } = await supabase
+        .from('rooms')
+        .select('*')
+        .in('property_id', properties.map(p => p.id));
+      if (cancelled) return;
       if (roomsError) console.error(roomsError);
-      setProperties(propsData ?? []);
       setLandlordRooms(roomsData ?? []);
       setLandlordLoading(false);
     })();
@@ -59,6 +80,22 @@ export default function App() {
     })();
     return () => { cancelled = true; };
   }, [screen]);
+
+  const handleAddProperty = async () => {
+    setAddPropertyError('');
+    setAddPropertySaving(true);
+    const { error } = await supabase
+      .from('properties')
+      .insert({ name: newPropertyName.trim(), location: newPropertyLocation.trim(), landlord_id: TEMP_LANDLORD_ID });
+    setAddPropertySaving(false);
+    if (error) {
+      setAddPropertyError(error.message);
+      return;
+    }
+    setNewPropertyName('');
+    setNewPropertyLocation('');
+    setScreen('landlordDashboard');
+  };
 
   const handleOtpChange = (value: string, index: number) => {
     const newOtp = [...otp];
@@ -188,10 +225,38 @@ export default function App() {
             );
           })
         )}
-        <TouchableOpacity style={s.addButton}>
+        <TouchableOpacity style={s.addButton} onPress={() => setScreen('addProperty')}>
           <Text style={s.addButtonText}>+ Add Property</Text>
         </TouchableOpacity>
       </ScrollView>
+    );
+  }
+
+  if (screen === 'addProperty') {
+    return (
+      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('landlordDashboard')}>
+          <Text style={s.backText}>← Back</Text>
+        </TouchableOpacity>
+        <Text style={s.heading}>Add Property</Text>
+        <Text style={s.subtitle}>Enter the details of your new property</Text>
+        <View style={s.inputContainer}>
+          <Text style={s.inputLabel}>Property Name</Text>
+          <TextInput style={s.input} placeholder="e.g. Sunshine Hostel" placeholderTextColor="#556677" value={newPropertyName} onChangeText={setNewPropertyName} />
+        </View>
+        <View style={s.inputContainer}>
+          <Text style={s.inputLabel}>Location</Text>
+          <TextInput style={s.input} placeholder="e.g. East Legon, Accra" placeholderTextColor="#556677" value={newPropertyLocation} onChangeText={setNewPropertyLocation} />
+        </View>
+        {addPropertyError ? <Text style={s.errorText}>{addPropertyError}</Text> : null}
+        <TouchableOpacity
+          style={[s.button, (addPropertySaving || !newPropertyName.trim() || !newPropertyLocation.trim()) && s.buttonDisabled]}
+          disabled={addPropertySaving || !newPropertyName.trim() || !newPropertyLocation.trim()}
+          onPress={handleAddProperty}
+        >
+          <Text style={s.buttonText}>{addPropertySaving ? 'Saving…' : 'Save Property'}</Text>
+        </TouchableOpacity>
+      </KeyboardAvoidingView>
     );
   }
 
@@ -320,6 +385,7 @@ const s = StyleSheet.create({
   buttonDisabled: { backgroundColor: '#1A3A2A' },
   buttonText: { color: '#FFFFFF', fontSize: 16, fontWeight: 'bold' },
   terms: { color: '#556677', fontSize: 12, textAlign: 'center', lineHeight: 18 },
+  errorText: { color: '#E74C3C', fontSize: 13, textAlign: 'center', marginBottom: 16 },
   otpRow: { flexDirection: 'row', justifyContent: 'space-between', width: '100%', marginBottom: 32 },
   otpBox: { width: 48, height: 56, backgroundColor: '#1A2E4A', borderRadius: 12, borderWidth: 2, borderColor: '#2A3E5A', color: '#FFFFFF', fontSize: 24, fontWeight: 'bold' },
   otpBoxFilled: { borderColor: '#2ECC71' },

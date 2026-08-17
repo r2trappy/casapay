@@ -1,10 +1,12 @@
 import { useState, useRef, useEffect } from 'react';
 import { StyleSheet, Text, View, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Image } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
+import { ClerkProvider, useAuth, useUser } from '@clerk/expo';
+import { useSignIn, useSignUp } from '@clerk/expo/legacy';
+import { tokenCache } from '@clerk/expo/token-cache';
 import { supabase } from './supabase';
 
-// Stand-in for auth.uid() until real phone auth is wired up.
-const TEMP_LANDLORD_ID = 'e6f5d2dc-7619-42a6-abe6-bcc65493b38d';
+const CLERK_PUBLISHABLE_KEY = process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY!;
 
 type Screen = 'splash' | 'roleSelect' | 'signUp' | 'otp' | 'landlordDashboard' | 'tenantDashboard' | 'payment' | 'addProperty' | 'propertyDetail';
 type Role = 'landlord' | 'tenant' | null;
@@ -21,17 +23,45 @@ type Room = {
 };
 type TenantRoom = Room & { properties: { name: string; location: string; photo_url: string | null } | null };
 type RoomRequest = { id: number | string; room_id: number | string; tenant_name: string; tenant_phone: string; status: string; created_at: string };
+type Payment = { id: number | string; room_id: number | string; amount: number; method: string; paid_for_month: string; paid_at: string; note: string | null };
+
+const getCurrentMonthStart = () => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+};
 
 export default function App() {
+  return (
+    <ClerkProvider publishableKey={CLERK_PUBLISHABLE_KEY} tokenCache={tokenCache}>
+      <AppScreens />
+    </ClerkProvider>
+  );
+}
+
+function AppScreens() {
+  const { isLoaded: authLoaded, isSignedIn, signOut } = useAuth();
+  const { user } = useUser();
+  const { signIn, setActive } = useSignIn();
+  const { signUp } = useSignUp();
+
   const [screen, setScreen] = useState<Screen>('splash');
   const [role, setRole] = useState<Role>(null);
   const [phone, setPhone] = useState('');
   const [otp, setOtp] = useState(['', '', '', '', '', '']);
   const inputs = useRef<Array<TextInput | null>>([]);
 
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [pendingSignIn, setPendingSignIn] = useState(false);
+  const [landlordId, setLandlordId] = useState<string | null>(null);
+  const [landlordName, setLandlordName] = useState('');
+  const [tenantProfileId, setTenantProfileId] = useState<string | null>(null);
+  const [tenantName, setTenantName] = useState('');
+
   const [properties, setProperties] = useState<Property[]>([]);
   const [landlordRooms, setLandlordRooms] = useState<Room[]>([]);
   const [landlordLoading, setLandlordLoading] = useState(true);
+  const [landlordPayments, setLandlordPayments] = useState<Payment[]>([]);
 
   const [tenantRooms, setTenantRooms] = useState<TenantRoom[]>([]);
   const [tenantLoading, setTenantLoading] = useState(true);
@@ -69,22 +99,164 @@ export default function App() {
   const [requestError, setRequestError] = useState('');
   const [sentRequestRoomIds, setSentRequestRoomIds] = useState<Set<string | number>>(new Set());
 
-  setTimeout(() => {
-    if (screen === 'splash') setScreen('roleSelect');
-  }, 2500);
+  const [logPaymentRoomId, setLogPaymentRoomId] = useState<string | number | null>(null);
+  const [logPaymentAmount, setLogPaymentAmount] = useState('');
+  const [logPaymentMethod, setLogPaymentMethod] = useState<'Cash' | 'Mobile Money' | 'Bank Transfer'>('Mobile Money');
+  const [logPaymentSaving, setLogPaymentSaving] = useState(false);
 
-  const fetchLandlordData = async (): Promise<{ properties: Property[]; rooms: Room[] }> => {
+// Resolves the signed-in Clerk user to a landlords/tenants row and routes to
+// the right dashboard, creating that row on first sign-up.
+  useEffect(() => {
+    if (!authLoaded) return;
+    if (!isSignedIn || !user) {
+      setScreen('roleSelect');
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      const clerkId = user.id;
+      const { data: landlordRow, error: landlordErr } = await supabase
+        .from('landlords').select('id, full_name').eq('clerk_user_id', clerkId).maybeSingle();
+      if (cancelled) return;
+      if (landlordErr) console.error(landlordErr);
+      if (landlordRow) {
+        setLandlordId(landlordRow.id);
+        setLandlordName(landlordRow.full_name ?? '');
+        setRole('landlord');
+        setScreen('landlordDashboard');
+        return;
+      }
+
+      const { data: tenantRow, error: tenantErr } = await supabase
+        .from('tenants').select('id, full_name').eq('clerk_user_id', clerkId).maybeSingle();
+      if (cancelled) return;
+      if (tenantErr) console.error(tenantErr);
+      if (tenantRow) {
+        setTenantProfileId(tenantRow.id);
+        setTenantName(tenantRow.full_name ?? '');
+        setRole('tenant');
+        setScreen('tenantDashboard');
+        return;
+      }
+
+      if (!role) {
+        setScreen('roleSelect');
+        return;
+      }
+      const table = role === 'landlord' ? 'landlords' : 'tenants';
+      const { data: created, error: createErr } = await supabase
+        .from(table)
+        .insert({
+          clerk_user_id: clerkId,
+          full_name: 'New User',
+          phone: user.primaryPhoneNumber?.phoneNumber ?? '',
+        })
+        .select('id')
+        .single();
+      if (cancelled) return;
+      if (createErr || !created) {
+        setAuthError(`Signed in, but couldn't create your ${role} profile: ${createErr?.message ?? 'unknown error'}`);
+        return;
+      }
+      if (role === 'landlord') {
+        setLandlordId(created.id);
+        setLandlordName('New User');
+        setScreen('landlordDashboard');
+      } else {
+        setTenantProfileId(created.id);
+        setTenantName('New User');
+        setScreen('tenantDashboard');
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authLoaded, isSignedIn, user?.id]);
+
+  const handleContinuePhone = async () => {
+    if (!signIn || !signUp) return;
+    setAuthError('');
+    setAuthSubmitting(true);
+    const fullPhone = `+233${phone}`;
+    try {
+      const attempt = await signIn.create({ identifier: fullPhone });
+      const phoneFactor = attempt.supportedFirstFactors?.find(
+        (f): f is typeof f & { phoneNumberId: string } => f.strategy === 'phone_code'
+      );
+      if (!phoneFactor) throw new Error('Phone code sign-in is not available for this account.');
+      await signIn.prepareFirstFactor({ strategy: 'phone_code', phoneNumberId: phoneFactor.phoneNumberId });
+      setPendingSignIn(true);
+      setOtp(['', '', '', '', '', '']);
+      setScreen('otp');
+    } catch (err: any) {
+      const notFound = err?.errors?.some((e: any) => e.code === 'form_identifier_not_found');
+      if (notFound) {
+        try {
+          await signUp.create({ phoneNumber: fullPhone });
+          await signUp.preparePhoneNumberVerification();
+          setPendingSignIn(false);
+          setOtp(['', '', '', '', '', '']);
+          setScreen('otp');
+        } catch (signUpErr: any) {
+          setAuthError(signUpErr?.errors?.[0]?.message ?? signUpErr.message ?? 'Failed to start sign up');
+        }
+      } else {
+        setAuthError(err?.errors?.[0]?.message ?? err.message ?? 'Failed to start sign in');
+      }
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleVerifyOtp = async () => {
+    if (!signIn || !signUp) return;
+    setAuthError('');
+    setAuthSubmitting(true);
+    const code = otp.join('');
+    try {
+      if (pendingSignIn) {
+        const result = await signIn.attemptFirstFactor({ strategy: 'phone_code', code });
+        if (result.status !== 'complete') throw new Error(`Unexpected status: ${result.status}`);
+        await setActive({ session: result.createdSessionId });
+      } else {
+        const result = await signUp.attemptPhoneNumberVerification({ code });
+        if (result.status === 'missing_requirements') {
+          throw new Error(`Your Clerk project also requires: ${result.missingFields.join(', ')}. Adjust this in the Clerk Dashboard under User & Authentication.`);
+        }
+        if (result.status !== 'complete') throw new Error(`Unexpected status: ${result.status}`);
+        await setActive({ session: result.createdSessionId });
+      }
+    } catch (err: any) {
+      setAuthError(err?.errors?.[0]?.message ?? err.message ?? 'Verification failed');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut();
+    setLandlordId(null);
+    setLandlordName('');
+    setTenantProfileId(null);
+    setTenantName('');
+    setRole(null);
+    setPhone('');
+    setOtp(['', '', '', '', '', '']);
+  };
+
+  const fetchLandlordData = async (): Promise<{ properties: Property[]; rooms: Room[]; payments: Payment[] }> => {
+    if (!landlordId) return { properties: [], rooms: [], payments: [] };
     const { data: propsData, error: propsError } = await supabase
       .from('properties')
       .select('*')
-      .eq('landlord_id', TEMP_LANDLORD_ID);
+      .eq('landlord_id', landlordId);
     if (propsError) console.error(propsError);
     const fetchedProperties = propsData ?? [];
     setProperties(fetchedProperties);
 
     if (fetchedProperties.length === 0) {
       setLandlordRooms([]);
-      return { properties: fetchedProperties, rooms: [] };
+      setLandlordPayments([]);
+      return { properties: fetchedProperties, rooms: [], payments: [] };
     }
 
     const { data: roomsData, error: roomsError } = await supabase
@@ -94,11 +266,26 @@ export default function App() {
     if (roomsError) console.error(roomsError);
     const fetchedRooms = roomsData ?? [];
     setLandlordRooms(fetchedRooms);
-    return { properties: fetchedProperties, rooms: fetchedRooms };
+
+    if (fetchedRooms.length === 0) {
+      setLandlordPayments([]);
+      return { properties: fetchedProperties, rooms: fetchedRooms, payments: [] };
+    }
+
+    const { data: paymentsData, error: paymentsError } = await supabase
+      .from('payments')
+      .select('*')
+      .eq('paid_for_month', getCurrentMonthStart())
+      .in('room_id', fetchedRooms.map(r => r.id));
+    if (paymentsError) console.error(paymentsError);
+    const fetchedPayments = paymentsData ?? [];
+    setLandlordPayments(fetchedPayments);
+
+    return { properties: fetchedProperties, rooms: fetchedRooms, payments: fetchedPayments };
   };
 
   useEffect(() => {
-    if (screen !== 'landlordDashboard') return;
+    if (screen !== 'landlordDashboard' || !landlordId) return;
     let cancelled = false;
     setLandlordLoading(true);
     (async () => {
@@ -107,7 +294,8 @@ export default function App() {
       setLandlordLoading(false);
     })();
     return () => { cancelled = true; };
-  }, [screen]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, landlordId]);
 
   useEffect(() => {
     if (screen !== 'tenantDashboard') return;
@@ -187,7 +375,7 @@ export default function App() {
       .insert({
         name: newPropertyName.trim(),
         location: newPropertyLocation.trim(),
-        landlord_id: TEMP_LANDLORD_ID,
+        landlord_id: landlordId,
         photo_url: newPropertyPhotoUrl || null,
       })
       .select()
@@ -250,6 +438,8 @@ export default function App() {
     setNewRoomNumber('');
     setNewRoomRent('');
     setConfirmDeleteRoomId(null);
+    setLogPaymentRoomId(null);
+    setLogPaymentAmount('');
     setScreen('propertyDetail');
     await fetchPendingRequests(rooms.map(r => r.id));
   };
@@ -344,6 +534,25 @@ export default function App() {
       setEditPropertyError(error.message);
       return;
     }
+    await refreshEditRooms();
+  };
+
+  const handleLogPayment = async (room: Room) => {
+    setLogPaymentSaving(true);
+    setEditPropertyError('');
+    const { error } = await supabase.from('payments').insert({
+      room_id: room.id,
+      amount: parseFloat(logPaymentAmount),
+      method: logPaymentMethod,
+      paid_for_month: getCurrentMonthStart(),
+    });
+    setLogPaymentSaving(false);
+    if (error) {
+      setEditPropertyError(error.message);
+      return;
+    }
+    setLogPaymentRoomId(null);
+    setLogPaymentAmount('');
     await refreshEditRooms();
   };
 
@@ -446,11 +655,17 @@ export default function App() {
           <Text style={s.inputLabel}>Phone Number</Text>
           <View style={s.phoneRow}>
             <View style={s.flag}><Text style={s.flagText}>🇬🇭 +233</Text></View>
-            <TextInput style={s.input} placeholder="XX XXX XXXX" placeholderTextColor="#556677" keyboardType="phone-pad" value={phone} onChangeText={setPhone} maxLength={10} />
+            <TextInput style={[s.input, s.inputSpaced]} placeholder="XX XXX XXXX" placeholderTextColor="#556677" keyboardType="phone-pad" value={phone} onChangeText={setPhone} maxLength={10} />
           </View>
         </View>
-        <TouchableOpacity style={[s.button, phone.length < 9 && s.buttonDisabled]} disabled={phone.length < 9} onPress={() => setScreen('otp')}>
-          <Text style={s.buttonText}>Send OTP Code →</Text>
+        <View nativeID="clerk-captcha" />
+        {authError ? <Text style={s.errorText}>{authError}</Text> : null}
+        <TouchableOpacity
+          style={[s.button, (phone.length < 9 || authSubmitting) && s.buttonDisabled]}
+          disabled={phone.length < 9 || authSubmitting}
+          onPress={handleContinuePhone}
+        >
+          <Text style={s.buttonText}>{authSubmitting ? 'Sending…' : 'Send OTP Code →'}</Text>
         </TouchableOpacity>
         <Text style={s.terms}>By continuing you agree to our Terms of Service and Privacy Policy</Text>
       </KeyboardAvoidingView>
@@ -471,10 +686,15 @@ export default function App() {
             <TextInput key={index} ref={ref => { inputs.current[index] = ref; }} style={[s.otpBox, digit !== '' && s.otpBoxFilled]} value={digit} onChangeText={v => handleOtpChange(v, index)} keyboardType="number-pad" maxLength={1} textAlign="center" />
           ))}
         </View>
-        <TouchableOpacity style={[s.button, !otpComplete && s.buttonDisabled]} disabled={!otpComplete} onPress={() => setScreen(role === 'landlord' ? 'landlordDashboard' : 'tenantDashboard')}>
-          <Text style={s.buttonText}>Verify & Continue →</Text>
+        {authError ? <Text style={s.errorText}>{authError}</Text> : null}
+        <TouchableOpacity
+          style={[s.button, (!otpComplete || authSubmitting) && s.buttonDisabled]}
+          disabled={!otpComplete || authSubmitting}
+          onPress={handleVerifyOtp}
+        >
+          <Text style={s.buttonText}>{authSubmitting ? 'Verifying…' : 'Verify & Continue →'}</Text>
         </TouchableOpacity>
-        <TouchableOpacity><Text style={s.resend}>Didn't receive it? Resend code</Text></TouchableOpacity>
+        <TouchableOpacity onPress={handleContinuePhone}><Text style={s.resend}>Didn't receive it? Resend code</Text></TouchableOpacity>
       </KeyboardAvoidingView>
     );
   }
@@ -485,9 +705,11 @@ export default function App() {
         <View style={s.dashHeader}>
           <View>
             <Text style={s.dashGreeting}>Good morning 👋</Text>
-            <Text style={s.dashName}>Richard</Text>
+            <Text style={s.dashName}>{landlordName || 'Landlord'}</Text>
           </View>
-          <View style={s.avatar}><Text style={s.avatarText}>R</Text></View>
+          <TouchableOpacity style={s.avatar} onPress={handleSignOut}>
+            <Text style={s.avatarText}>{(landlordName || 'L').charAt(0).toUpperCase()}</Text>
+          </TouchableOpacity>
         </View>
         <View style={s.statsRow}>
           <View style={s.statCard}>
@@ -499,7 +721,9 @@ export default function App() {
             <Text style={s.statLabel}>Total Rooms</Text>
           </View>
           <View style={[s.statCard, { borderColor: '#2ECC71' }]}>
-            <Text style={[s.statNumber, { color: '#2ECC71' }]}>GH₵ 4,200</Text>
+            <Text style={[s.statNumber, { color: '#2ECC71' }]}>
+              GH₵ {landlordPayments.reduce((sum, p) => sum + p.amount, 0).toLocaleString()}
+            </Text>
             <Text style={s.statLabel}>This Month</Text>
           </View>
         </View>
@@ -510,6 +734,8 @@ export default function App() {
           properties.map(p => {
             const propRooms = landlordRooms.filter(r => r.property_id === p.id);
             const occupied = propRooms.filter(r => r.is_occupied).length;
+            const paidRoomIds = new Set(landlordPayments.map(pay => pay.room_id));
+            const paidCount = propRooms.filter(r => r.is_occupied && paidRoomIds.has(r.id)).length;
             return (
               <TouchableOpacity key={p.id} style={s.propertyCard} onPress={() => openPropertyDetail(p)}>
                 {p.photo_url ? (
@@ -526,6 +752,9 @@ export default function App() {
                     </View>
                     <Text style={s.occupancyText}>{occupied}/{propRooms.length}</Text>
                   </View>
+                  {occupied > 0 ? (
+                    <Text style={s.collectionText}>💰 {paidCount}/{occupied} paid this month</Text>
+                  ) : null}
                 </View>
                 <Text style={s.arrow}>›</Text>
               </TouchableOpacity>
@@ -562,11 +791,11 @@ export default function App() {
 
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Property Name</Text>
-            <TextInput style={s.input} placeholder="e.g. Sunshine Hostel" placeholderTextColor="#556677" value={newPropertyName} onChangeText={setNewPropertyName} />
+            <TextInput style={s.input} placeholder="e.g. Sunshine Hostel" placeholderTextColor="#556677" value={newPropertyName} onChangeText={setNewPropertyName} autoCorrect={false} />
           </View>
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Location</Text>
-            <TextInput style={s.input} placeholder="e.g. East Legon, Accra" placeholderTextColor="#556677" value={newPropertyLocation} onChangeText={setNewPropertyLocation} />
+            <TextInput style={s.input} placeholder="e.g. East Legon, Accra" placeholderTextColor="#556677" value={newPropertyLocation} onChangeText={setNewPropertyLocation} autoCorrect={false} />
           </View>
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Number of Rooms</Text>
@@ -624,11 +853,11 @@ export default function App() {
 
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Property Name</Text>
-            <TextInput style={s.input} placeholderTextColor="#556677" value={editPropertyName} onChangeText={setEditPropertyName} />
+            <TextInput style={s.input} placeholderTextColor="#556677" value={editPropertyName} onChangeText={setEditPropertyName} autoCorrect={false} />
           </View>
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Location</Text>
-            <TextInput style={s.input} placeholderTextColor="#556677" value={editPropertyLocation} onChangeText={setEditPropertyLocation} />
+            <TextInput style={s.input} placeholderTextColor="#556677" value={editPropertyLocation} onChangeText={setEditPropertyLocation} autoCorrect={false} />
           </View>
           {editPropertyError ? <Text style={s.errorText}>{editPropertyError}</Text> : null}
           <TouchableOpacity
@@ -649,6 +878,7 @@ export default function App() {
                   onChangeText={v => updateEditRoomField(room.id, 'room_number', v)}
                   placeholder="No."
                   placeholderTextColor="#556677"
+                  autoCorrect={false}
                 />
                 <TextInput
                   style={s.roomEditInput}
@@ -662,6 +892,53 @@ export default function App() {
 
               {room.is_occupied && room.tenant_name ? (
                 <Text style={s.roomTenantInfo}>🧑 {room.tenant_name} · {room.tenant_phone}</Text>
+              ) : null}
+
+              {room.is_occupied && room.tenant_name ? (
+                landlordPayments.some(p => p.room_id === room.id) ? (
+                  <Text style={s.paidBadge}>✅ Paid (this month)</Text>
+                ) : logPaymentRoomId === room.id ? (
+                  <View style={s.logPaymentForm}>
+                    <TextInput
+                      style={s.roomEditInput}
+                      value={logPaymentAmount}
+                      onChangeText={setLogPaymentAmount}
+                      keyboardType="decimal-pad"
+                      placeholder="Amount"
+                      placeholderTextColor="#556677"
+                    />
+                    <View style={s.methodRow}>
+                      {(['Cash', 'Mobile Money', 'Bank Transfer'] as const).map(method => (
+                        <TouchableOpacity
+                          key={method}
+                          style={[s.methodChip, logPaymentMethod === method && s.methodChipActive]}
+                          onPress={() => setLogPaymentMethod(method)}
+                        >
+                          <Text style={[s.methodChipText, logPaymentMethod === method && s.methodChipTextActive]}>{method}</Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                    <View style={s.roomEditActions}>
+                      <TouchableOpacity
+                        style={s.roomEditSaveBtn}
+                        onPress={() => handleLogPayment(room)}
+                        disabled={logPaymentSaving || !(parseFloat(logPaymentAmount) > 0)}
+                      >
+                        <Text style={s.roomEditSaveBtnText}>{logPaymentSaving ? 'Saving…' : 'Confirm'}</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity style={s.roomEditDeleteBtn} onPress={() => setLogPaymentRoomId(null)}>
+                        <Text style={s.roomEditDeleteBtnText}>Cancel</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ) : (
+                  <TouchableOpacity
+                    style={s.logPaymentBtn}
+                    onPress={() => { setLogPaymentRoomId(room.id); setLogPaymentAmount(String(room.rent_amount)); setLogPaymentMethod('Mobile Money'); }}
+                  >
+                    <Text style={s.logPaymentBtnText}>Log Payment</Text>
+                  </TouchableOpacity>
+                )
               ) : null}
 
               {!room.is_occupied && roomRequests.filter(rq => rq.room_id === room.id).length > 0 ? (
@@ -717,7 +994,7 @@ export default function App() {
 
           <View style={s.addRoomRow}>
             <View style={s.roomEditFields}>
-              <TextInput style={s.roomEditInput} value={newRoomNumber} onChangeText={setNewRoomNumber} placeholder="No." placeholderTextColor="#556677" />
+              <TextInput style={s.roomEditInput} value={newRoomNumber} onChangeText={setNewRoomNumber} placeholder="No." placeholderTextColor="#556677" autoCorrect={false} />
               <TextInput style={s.roomEditInput} value={newRoomRent} onChangeText={setNewRoomRent} keyboardType="decimal-pad" placeholder="Rent" placeholderTextColor="#556677" />
             </View>
             <TouchableOpacity
@@ -739,11 +1016,11 @@ export default function App() {
         <View style={s.dashHeader}>
           <View>
             <Text style={s.dashGreeting}>Good morning 👋</Text>
-            <Text style={s.dashName}>Tenant</Text>
+            <Text style={s.dashName}>{tenantName || 'Tenant'}</Text>
           </View>
-          <View style={[s.avatar, { backgroundColor: '#3498DB' }]}>
-            <Text style={s.avatarText}>T</Text>
-          </View>
+          <TouchableOpacity style={[s.avatar, { backgroundColor: '#3498DB' }]} onPress={handleSignOut}>
+            <Text style={s.avatarText}>{(tenantName || 'T').charAt(0).toUpperCase()}</Text>
+          </TouchableOpacity>
         </View>
         <View style={s.rentCard}>
           <View style={s.rentCardTop}>
@@ -781,7 +1058,7 @@ export default function App() {
                     <Text style={s.requestSentText}>✓ Request Sent</Text>
                   ) : requestFormRoomId === r.id ? (
                     <View style={s.requestForm}>
-                      <TextInput style={s.roomEditInput} placeholder="Your Name" placeholderTextColor="#556677" value={requestTenantName} onChangeText={setRequestTenantName} />
+                      <TextInput style={s.roomEditInput} placeholder="Your Name" placeholderTextColor="#556677" value={requestTenantName} onChangeText={setRequestTenantName} autoCorrect={false} />
                       <TextInput style={s.roomEditInput} placeholder="Phone Number" placeholderTextColor="#556677" keyboardType="phone-pad" value={requestTenantPhone} onChangeText={setRequestTenantPhone} />
                       {requestError ? <Text style={s.errorText}>{requestError}</Text> : null}
                       <View style={s.roomEditActions}>
@@ -856,7 +1133,7 @@ export default function App() {
           <Text style={s.inputLabel}>MTN MoMo Number</Text>
           <View style={s.phoneRow}>
             <View style={s.flag}><Text style={s.flagText}>🇬🇭 +233</Text></View>
-            <TextInput style={s.input} placeholder="XX XXX XXXX" placeholderTextColor="#556677" keyboardType="phone-pad" maxLength={10} />
+            <TextInput style={[s.input, s.inputSpaced]} placeholder="XX XXX XXXX" placeholderTextColor="#556677" keyboardType="phone-pad" maxLength={10} />
           </View>
         </View>
         <TouchableOpacity style={s.confirmPayButton}>
@@ -887,7 +1164,8 @@ const s = StyleSheet.create({
   phoneRow: { flexDirection: 'row', alignItems: 'center' },
   flag: { backgroundColor: '#1A2E4A', borderRadius: 12, padding: 16, marginRight: 8, borderWidth: 1, borderColor: '#2A3E5A' },
   flagText: { color: '#FFFFFF', fontSize: 16 },
-  input: { flex: 1, backgroundColor: '#1A2E4A', borderRadius: 12, padding: 16, color: '#FFFFFF', fontSize: 18, borderWidth: 1, borderColor: '#2A3E5A', letterSpacing: 2 },
+  input: { flex: 1, backgroundColor: '#1A2E4A', borderRadius: 12, padding: 16, color: '#FFFFFF', fontSize: 18, borderWidth: 1, borderColor: '#2A3E5A' },
+  inputSpaced: { letterSpacing: 2 },
   button: { width: '100%', backgroundColor: '#2ECC71', borderRadius: 14, padding: 18, alignItems: 'center', marginBottom: 16 },
   buttonDisabled: { backgroundColor: '#1A3A2A' },
   buttonText: { color: '#FFFFFF', fontSize: 16, fontWeight: 'bold' },
@@ -922,6 +1200,7 @@ const s = StyleSheet.create({
   occupancyBar: { flex: 1, height: 6, backgroundColor: '#0A1628', borderRadius: 3 },
   occupancyFill: { height: 6, backgroundColor: '#2ECC71', borderRadius: 3 },
   occupancyText: { color: '#8899AA', fontSize: 12 },
+  collectionText: { color: '#2ECC71', fontSize: 12, marginTop: 6 },
   arrow: { color: '#8899AA', fontSize: 24 },
   addButton: { margin: 16, backgroundColor: '#1A2E4A', borderRadius: 14, padding: 16, alignItems: 'center', borderWidth: 2, borderColor: '#2ECC71' },
   addButtonText: { color: '#2ECC71', fontSize: 16, fontWeight: 'bold' },
@@ -942,6 +1221,15 @@ const s = StyleSheet.create({
   addRoomBtn: { backgroundColor: '#2ECC71', borderRadius: 10, paddingVertical: 12, alignItems: 'center' },
   addRoomBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: 'bold' },
   roomTenantInfo: { color: '#3498DB', fontSize: 12, marginBottom: 8 },
+  paidBadge: { color: '#2ECC71', fontSize: 12, fontWeight: 'bold', marginBottom: 8 },
+  logPaymentBtn: { backgroundColor: '#2ECC71', borderRadius: 10, paddingVertical: 10, alignItems: 'center', marginBottom: 8 },
+  logPaymentBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: 'bold' },
+  logPaymentForm: { marginBottom: 8, gap: 8 },
+  methodRow: { flexDirection: 'row', gap: 6 },
+  methodChip: { flex: 1, backgroundColor: '#0A1628', borderRadius: 8, paddingVertical: 8, alignItems: 'center', borderWidth: 1, borderColor: '#2A3E5A' },
+  methodChipActive: { backgroundColor: '#1A3A2A', borderColor: '#2ECC71' },
+  methodChipText: { color: '#8899AA', fontSize: 11 },
+  methodChipTextActive: { color: '#2ECC71', fontWeight: 'bold' },
   requestsList: { marginBottom: 8, gap: 8 },
   requestRow: { backgroundColor: '#0A1628', borderRadius: 10, padding: 10 },
   requestText: { color: '#FFFFFF', fontSize: 12, marginBottom: 6 },

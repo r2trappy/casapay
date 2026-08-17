@@ -11,6 +11,8 @@ const CLERK_PUBLISHABLE_KEY = process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY!;
 type Screen = 'splash' | 'roleSelect' | 'signUp' | 'otp' | 'completeProfile' | 'landlordDashboard' | 'tenantDashboard' | 'payment' | 'addProperty' | 'propertyDetail';
 type Role = 'landlord' | 'tenant' | null;
 
+const UNIT_TYPES = ['Single Room', 'Self-Contained', 'Studio', 'One Bedroom', 'Two Bedroom', 'Three Bedroom', 'Shop', 'Office'] as const;
+
 type Property = { id: number | string; name: string; location: string; photo_url: string | null };
 type Room = {
   id: number | string;
@@ -18,6 +20,7 @@ type Room = {
   room_number: string;
   rent_amount: number;
   is_occupied: boolean;
+  unit_type: string | null;
 };
 type TenantRoom = Room & { properties: { name: string; location: string; photo_url: string | null } | null };
 type RoomRequest = {
@@ -67,7 +70,7 @@ function AppScreens() {
   const [tenantName, setTenantName] = useState('');
   const [tenantPhone, setTenantPhone] = useState('');
   const [tenantRoomId, setTenantRoomId] = useState<string | null>(null);
-  const [tenantRoomInfo, setTenantRoomInfo] = useState<{ room_number: string; rent_amount: number; property_name: string; property_location: string } | null>(null);
+  const [tenantRoomInfo, setTenantRoomInfo] = useState<{ room_number: string; rent_amount: number; unit_type: string | null; property_name: string; property_location: string } | null>(null);
   const [tenantRoomPaid, setTenantRoomPaid] = useState(false);
   const [tenantRoomLoading, setTenantRoomLoading] = useState(true);
 
@@ -90,6 +93,7 @@ function AppScreens() {
   const [newPropertyLocation, setNewPropertyLocation] = useState('');
   const [newPropertyRoomCount, setNewPropertyRoomCount] = useState('');
   const [newPropertyRent, setNewPropertyRent] = useState('');
+  const [newPropertyUnitType, setNewPropertyUnitType] = useState<string>(UNIT_TYPES[0]);
   const [newPropertyPhotoUri, setNewPropertyPhotoUri] = useState('');
   const [newPropertyPhotoUrl, setNewPropertyPhotoUrl] = useState('');
   const [photoUploading, setPhotoUploading] = useState(false);
@@ -108,6 +112,7 @@ function AppScreens() {
   const [confirmDeleteRoomId, setConfirmDeleteRoomId] = useState<string | number | null>(null);
   const [newRoomNumber, setNewRoomNumber] = useState('');
   const [newRoomRent, setNewRoomRent] = useState('');
+  const [newRoomUnitType, setNewRoomUnitType] = useState<string>(UNIT_TYPES[0]);
   const [addingRoom, setAddingRoom] = useState(false);
   const [roomRequests, setRoomRequests] = useState<RoomRequest[]>([]);
   const [requestActionId, setRequestActionId] = useState<string | number | null>(null);
@@ -116,6 +121,7 @@ function AppScreens() {
   const [requestError, setRequestError] = useState('');
   const [requestErrorRoomId, setRequestErrorRoomId] = useState<string | number | null>(null);
   const [sentRequestRoomIds, setSentRequestRoomIds] = useState<Set<string | number>>(new Set());
+  const [expandedUnitIds, setExpandedUnitIds] = useState<Set<string | number>>(new Set());
 
   const [logPaymentRoomId, setLogPaymentRoomId] = useState<string | number | null>(null);
   const [logPaymentAmount, setLogPaymentAmount] = useState('');
@@ -409,7 +415,7 @@ function AppScreens() {
     (async () => {
       const { data: roomData, error: roomError } = await supabase
         .from('rooms')
-        .select('room_number, rent_amount, properties(name, location)')
+        .select('room_number, rent_amount, unit_type, properties(name, location)')
         .eq('id', tenantRoomId)
         .maybeSingle();
       if (cancelled) return;
@@ -419,6 +425,7 @@ function AppScreens() {
         setTenantRoomInfo({
           room_number: roomData.room_number,
           rent_amount: roomData.rent_amount,
+          unit_type: roomData.unit_type,
           property_name: property?.name ?? '',
           property_location: property?.location ?? '',
         });
@@ -522,6 +529,7 @@ function AppScreens() {
       room_number: String(i + 1),
       rent_amount: rentAmount,
       is_occupied: false,
+      unit_type: newPropertyUnitType,
     }));
     const { error: roomsError } = await supabase.from('rooms').insert(roomsToInsert);
     setAddPropertySaving(false);
@@ -534,6 +542,7 @@ function AppScreens() {
     setNewPropertyLocation('');
     setNewPropertyRoomCount('');
     setNewPropertyRent('');
+    setNewPropertyUnitType(UNIT_TYPES[0]);
     setNewPropertyPhotoUri('');
     setNewPropertyPhotoUrl('');
     setScreen('landlordDashboard');
@@ -566,6 +575,7 @@ function AppScreens() {
     setEditRooms(rooms);
     setNewRoomNumber('');
     setNewRoomRent('');
+    setNewRoomUnitType(UNIT_TYPES[0]);
     setConfirmDeleteRoomId(null);
     setLogPaymentRoomId(null);
     setLogPaymentAmount('');
@@ -607,6 +617,10 @@ function AppScreens() {
     }));
   };
 
+  const updateEditRoomUnitType = (roomId: string | number, unitType: string) => {
+    setEditRooms(prev => prev.map(r => (r.id === roomId ? { ...r, unit_type: unitType } : r)));
+  };
+
   const toggleEditRoomOccupied = (roomId: string | number) => {
     setEditRooms(prev => prev.map(r => (r.id === roomId ? { ...r, is_occupied: !r.is_occupied } : r)));
   };
@@ -620,6 +634,7 @@ function AppScreens() {
         room_number: room.room_number,
         rent_amount: room.rent_amount,
         is_occupied: room.is_occupied,
+        unit_type: room.unit_type,
       })
       .eq('id', room.id);
     if (error) {
@@ -741,6 +756,7 @@ function AppScreens() {
       room_number: newRoomNumber.trim(),
       rent_amount: parseFloat(newRoomRent),
       is_occupied: false,
+      unit_type: newRoomUnitType,
     });
     setAddingRoom(false);
     if (error) {
@@ -749,6 +765,7 @@ function AppScreens() {
     }
     setNewRoomNumber('');
     setNewRoomRent('');
+    setNewRoomUnitType(UNIT_TYPES[0]);
     await refreshEditRooms();
   };
 
@@ -996,11 +1013,25 @@ function AppScreens() {
             <TextInput style={s.input} placeholder="e.g. East Legon, Accra" placeholderTextColor="#556677" value={newPropertyLocation} onChangeText={setNewPropertyLocation} autoCorrect={false} />
           </View>
           <View style={s.inputContainer}>
-            <Text style={s.inputLabel}>Number of Rooms</Text>
+            <Text style={s.inputLabel}>Unit Type</Text>
+            <View style={s.unitTypeGrid}>
+              {UNIT_TYPES.map(type => (
+                <TouchableOpacity
+                  key={type}
+                  style={[s.unitTypeChip, newPropertyUnitType === type && s.unitTypeChipActive]}
+                  onPress={() => setNewPropertyUnitType(type)}
+                >
+                  <Text style={[s.unitTypeChipText, newPropertyUnitType === type && s.unitTypeChipTextActive]}>{type}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </View>
+          <View style={s.inputContainer}>
+            <Text style={s.inputLabel}>Number of Units</Text>
             <TextInput style={s.input} placeholder="e.g. 4" placeholderTextColor="#556677" keyboardType="number-pad" value={newPropertyRoomCount} onChangeText={setNewPropertyRoomCount} />
           </View>
           <View style={s.inputContainer}>
-            <Text style={s.inputLabel}>Rent per Room (GH₵ / month)</Text>
+            <Text style={s.inputLabel}>Rent per Unit (GH₵ / month)</Text>
             <TextInput style={s.input} placeholder="e.g. 800" placeholderTextColor="#556677" keyboardType="decimal-pad" value={newPropertyRent} onChangeText={setNewPropertyRent} />
           </View>
           {addPropertyError ? <Text style={s.errorText}>{addPropertyError}</Text> : null}
@@ -1066,11 +1097,22 @@ function AppScreens() {
             <Text style={s.buttonText}>{editPropertySaving ? 'Saving…' : 'Save Changes'}</Text>
           </TouchableOpacity>
 
-          <Text style={[s.sectionTitle, { paddingHorizontal: 0, alignSelf: 'flex-start' }]}>Rooms</Text>
+          <Text style={[s.sectionTitle, { paddingHorizontal: 0, alignSelf: 'flex-start' }]}>Units</Text>
           {editRooms.map(room => {
             const occupant = roomTenants.find(t => t.room_id === room.id);
             return (
             <View key={room.id} style={s.roomEditRow}>
+              <View style={s.unitTypeGrid}>
+                {UNIT_TYPES.map(type => (
+                  <TouchableOpacity
+                    key={type}
+                    style={[s.unitTypeChip, room.unit_type === type && s.unitTypeChipActive]}
+                    onPress={() => updateEditRoomUnitType(room.id, type)}
+                  >
+                    <Text style={[s.unitTypeChipText, room.unit_type === type && s.unitTypeChipTextActive]}>{type}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
               <View style={s.roomEditFields}>
                 <TextInput
                   style={s.roomEditInput}
@@ -1199,6 +1241,17 @@ function AppScreens() {
           })}
 
           <View style={s.addRoomRow}>
+            <View style={s.unitTypeGrid}>
+              {UNIT_TYPES.map(type => (
+                <TouchableOpacity
+                  key={type}
+                  style={[s.unitTypeChip, newRoomUnitType === type && s.unitTypeChipActive]}
+                  onPress={() => setNewRoomUnitType(type)}
+                >
+                  <Text style={[s.unitTypeChipText, newRoomUnitType === type && s.unitTypeChipTextActive]}>{type}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
             <View style={s.roomEditFields}>
               <TextInput style={s.roomEditInput} value={newRoomNumber} onChangeText={setNewRoomNumber} placeholder="No." placeholderTextColor="#556677" autoCorrect={false} />
               <TextInput style={s.roomEditInput} value={newRoomRent} onChangeText={setNewRoomRent} keyboardType="decimal-pad" placeholder="Rent" placeholderTextColor="#556677" />
@@ -1208,7 +1261,7 @@ function AppScreens() {
               disabled={addingRoom || !newRoomNumber.trim() || !(parseFloat(newRoomRent) > 0)}
               onPress={handleAddRoom}
             >
-              <Text style={s.addRoomBtnText}>{addingRoom ? '…' : '+ Add Room'}</Text>
+              <Text style={s.addRoomBtnText}>{addingRoom ? '…' : '+ Add Unit'}</Text>
             </TouchableOpacity>
           </View>
         </ScrollView>
@@ -1237,7 +1290,7 @@ function AppScreens() {
               {!tenantRoomPaid ? <Text style={s.rentCardDate}>This month</Text> : null}
             </View>
             <Text style={s.rentCardAmount}>GH₵ {tenantRoomInfo.rent_amount}</Text>
-            <Text style={s.rentCardRoom}>Room {tenantRoomInfo.room_number} — {tenantRoomInfo.property_name}</Text>
+            <Text style={s.rentCardRoom}>{tenantRoomInfo.unit_type ?? 'Unit'} {tenantRoomInfo.room_number} — {tenantRoomInfo.property_name}</Text>
             {tenantRoomPaid ? (
               <Text style={s.paidBadge}>✅ Paid this month</Text>
             ) : (
@@ -1252,7 +1305,7 @@ function AppScreens() {
             <Text style={s.rentCardRoom}>Request an available room below to get started.</Text>
           </View>
         )}
-        <Text style={s.sectionTitle}>Available Rooms</Text>
+        <Text style={s.sectionTitle}>Available Units</Text>
         {tenantLoading ? (
           <ActivityIndicator color="#3498DB" style={{ marginTop: 20 }} />
         ) : (
@@ -1262,12 +1315,24 @@ function AppScreens() {
                 <Image source={{ uri: r.properties.photo_url }} style={s.roomThumb} />
               ) : null}
               <View style={s.roomInfo}>
-                <View style={s.roomHeader}>
-                  <Text style={s.roomName}>Room {r.room_number}</Text>
+                <TouchableOpacity
+                  style={s.roomHeader}
+                  onPress={() => setExpandedUnitIds(prev => {
+                    const next = new Set(prev);
+                    if (next.has(r.id)) next.delete(r.id); else next.add(r.id);
+                    return next;
+                  })}
+                >
+                  <Text style={s.roomName}>{r.unit_type ?? 'Unit'}</Text>
                   <Text style={[s.roomBadge, r.is_occupied && s.roomBadgeTaken]}>
                     {r.is_occupied ? 'Taken' : 'Available'}
                   </Text>
-                </View>
+                </TouchableOpacity>
+                {expandedUnitIds.has(r.id) ? (
+                  <Text style={s.roomUnitNumber}>Unit {r.room_number} · tap to hide</Text>
+                ) : (
+                  <Text style={s.roomUnitNumber}>Tap for unit number</Text>
+                )}
                 <Text style={s.roomProperty}>🏠 {r.properties?.name ?? 'Unknown property'}</Text>
                 <Text style={s.roomLocation}>📍 {r.properties?.location ?? ''}</Text>
                 <Text style={s.roomPrice}>GH₵ {r.rent_amount}<Text style={s.roomPer}>/month</Text></Text>
@@ -1309,7 +1374,7 @@ function AppScreens() {
         <View style={s.paymentSummary}>
           <Text style={s.paymentLabel}>Amount to Pay</Text>
           <Text style={s.paymentAmount}>GH₵ {tenantRoomInfo?.rent_amount ?? 0}</Text>
-          <Text style={s.paymentRoom}>Room {tenantRoomInfo?.room_number} — {tenantRoomInfo?.property_name}</Text>
+          <Text style={s.paymentRoom}>{tenantRoomInfo?.unit_type ?? 'Unit'} {tenantRoomInfo?.room_number} — {tenantRoomInfo?.property_name}</Text>
         </View>
         <Text style={s.sectionTitle}>Choose Payment Method</Text>
         <TouchableOpacity style={s.momoCard}>
@@ -1430,6 +1495,11 @@ const s = StyleSheet.create({
   logPaymentBtn: { backgroundColor: '#2ECC71', borderRadius: 10, paddingVertical: 10, alignItems: 'center', marginBottom: 8 },
   logPaymentBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: 'bold' },
   logPaymentForm: { marginBottom: 8, gap: 8 },
+  unitTypeGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
+  unitTypeChip: { backgroundColor: '#1A2E4A', borderRadius: 8, paddingVertical: 8, paddingHorizontal: 12, borderWidth: 1, borderColor: '#2A3E5A' },
+  unitTypeChipActive: { backgroundColor: '#1A3A2A', borderColor: '#2ECC71' },
+  unitTypeChipText: { color: '#8899AA', fontSize: 12 },
+  unitTypeChipTextActive: { color: '#2ECC71', fontWeight: 'bold' },
   methodRow: { flexDirection: 'row', gap: 6 },
   methodChip: { flex: 1, backgroundColor: '#0A1628', borderRadius: 8, paddingVertical: 8, alignItems: 'center', borderWidth: 1, borderColor: '#2A3E5A' },
   methodChipActive: { backgroundColor: '#1A3A2A', borderColor: '#2ECC71' },
@@ -1456,6 +1526,7 @@ const s = StyleSheet.create({
   roomInfo: { flex: 1 },
   roomHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
   roomName: { color: '#FFFFFF', fontSize: 16, fontWeight: 'bold' },
+  roomUnitNumber: { color: '#3498DB', fontSize: 11, marginBottom: 6 },
   roomBadge: { backgroundColor: '#1A3A2A', color: '#2ECC71', fontSize: 12, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
   roomBadgeTaken: { backgroundColor: '#3A1A1A', color: '#E74C3C' },
   roomProperty: { color: '#8899AA', fontSize: 13, marginBottom: 2 },

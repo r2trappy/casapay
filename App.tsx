@@ -8,7 +8,7 @@ import { supabase } from './supabase';
 
 const CLERK_PUBLISHABLE_KEY = process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY!;
 
-type Screen = 'splash' | 'roleSelect' | 'signUp' | 'otp' | 'landlordDashboard' | 'tenantDashboard' | 'payment' | 'addProperty' | 'propertyDetail';
+type Screen = 'splash' | 'roleSelect' | 'signUp' | 'otp' | 'completeProfile' | 'landlordDashboard' | 'tenantDashboard' | 'payment' | 'addProperty' | 'propertyDetail';
 type Role = 'landlord' | 'tenant' | null;
 
 type Property = { id: number | string; name: string; location: string; photo_url: string | null };
@@ -18,12 +18,20 @@ type Room = {
   room_number: string;
   rent_amount: number;
   is_occupied: boolean;
-  tenant_name: string | null;
-  tenant_phone: string | null;
 };
 type TenantRoom = Room & { properties: { name: string; location: string; photo_url: string | null } | null };
-type RoomRequest = { id: number | string; room_id: number | string; tenant_name: string; tenant_phone: string; status: string; created_at: string };
-type Payment = { id: number | string; room_id: number | string; amount: number; method: string; paid_for_month: string; paid_at: string; note: string | null };
+type RoomRequest = {
+  id: number | string;
+  room_id: number | string;
+  tenant_id: number | string | null;
+  tenant_name: string;
+  tenant_phone: string;
+  status: string;
+  created_at: string;
+  tenants: { full_name: string | null; phone: string | null; age: number | null; occupation: string | null } | null;
+};
+type Payment = { id: number | string; room_id: number | string; tenant_id: number | string | null; amount: number; method: string; status: string; paid_for_month: string; paid_at: string | null; note: string | null };
+type Tenant = { id: number | string; clerk_user_id: string; full_name: string | null; phone: string | null; room_id: number | string | null; age: number | null; occupation: string | null };
 
 const getCurrentMonthStart = () => {
   const now = new Date();
@@ -57,11 +65,23 @@ function AppScreens() {
   const [landlordName, setLandlordName] = useState('');
   const [tenantProfileId, setTenantProfileId] = useState<string | null>(null);
   const [tenantName, setTenantName] = useState('');
+  const [tenantPhone, setTenantPhone] = useState('');
+  const [tenantRoomId, setTenantRoomId] = useState<string | null>(null);
+  const [tenantRoomInfo, setTenantRoomInfo] = useState<{ room_number: string; rent_amount: number; property_name: string; property_location: string } | null>(null);
+  const [tenantRoomPaid, setTenantRoomPaid] = useState(false);
+  const [tenantRoomLoading, setTenantRoomLoading] = useState(true);
+
+  const [newTenantName, setNewTenantName] = useState('');
+  const [newTenantAge, setNewTenantAge] = useState('');
+  const [newTenantOccupation, setNewTenantOccupation] = useState('');
+  const [completeProfileSaving, setCompleteProfileSaving] = useState(false);
+  const [completeProfileError, setCompleteProfileError] = useState('');
 
   const [properties, setProperties] = useState<Property[]>([]);
   const [landlordRooms, setLandlordRooms] = useState<Room[]>([]);
   const [landlordLoading, setLandlordLoading] = useState(true);
   const [landlordPayments, setLandlordPayments] = useState<Payment[]>([]);
+  const [roomTenants, setRoomTenants] = useState<Tenant[]>([]);
 
   const [tenantRooms, setTenantRooms] = useState<TenantRoom[]>([]);
   const [tenantLoading, setTenantLoading] = useState(true);
@@ -92,11 +112,9 @@ function AppScreens() {
   const [roomRequests, setRoomRequests] = useState<RoomRequest[]>([]);
   const [requestActionId, setRequestActionId] = useState<string | number | null>(null);
 
-  const [requestFormRoomId, setRequestFormRoomId] = useState<string | number | null>(null);
-  const [requestTenantName, setRequestTenantName] = useState('');
-  const [requestTenantPhone, setRequestTenantPhone] = useState('');
   const [requestSubmitting, setRequestSubmitting] = useState(false);
   const [requestError, setRequestError] = useState('');
+  const [requestErrorRoomId, setRequestErrorRoomId] = useState<string | number | null>(null);
   const [sentRequestRoomIds, setSentRequestRoomIds] = useState<Set<string | number>>(new Set());
 
   const [logPaymentRoomId, setLogPaymentRoomId] = useState<string | number | null>(null);
@@ -115,62 +133,81 @@ function AppScreens() {
     let cancelled = false;
     (async () => {
       const clerkId = user.id;
-      const { data: landlordRow, error: landlordErr } = await supabase
-        .from('landlords').select('id, full_name').eq('clerk_user_id', clerkId).maybeSingle();
-      if (cancelled) return;
-      if (landlordErr) console.error(landlordErr);
-      if (landlordRow) {
-        setLandlordId(landlordRow.id);
-        setLandlordName(landlordRow.full_name ?? '');
-        setRole('landlord');
-        setScreen('landlordDashboard');
-        return;
-      }
+      const newPhone = user.primaryPhoneNumber?.phoneNumber ?? '';
 
-      const { data: tenantRow, error: tenantErr } = await supabase
-        .from('tenants').select('id, full_name').eq('clerk_user_id', clerkId).maybeSingle();
-      if (cancelled) return;
-      if (tenantErr) console.error(tenantErr);
-      if (tenantRow) {
-        setTenantProfileId(tenantRow.id);
-        setTenantName(tenantRow.full_name ?? '');
-        setRole('tenant');
-        setScreen('tenantDashboard');
-        return;
-      }
+      const tryLandlord = async () => {
+        const { data: landlordRow, error } = await supabase
+          .from('landlords').select('id, full_name').eq('clerk_user_id', clerkId).maybeSingle();
+        if (cancelled) return true;
+        if (error) console.error(error);
+        if (landlordRow) {
+          setLandlordId(landlordRow.id);
+          setLandlordName(landlordRow.full_name ?? '');
+          setRole('landlord');
+          setScreen('landlordDashboard');
+          return true;
+        }
+        return false;
+      };
 
-      if (!role) {
-        setScreen('roleSelect');
-        return;
-      }
-      const table = role === 'landlord' ? 'landlords' : 'tenants';
-      const { data: created, error: createErr } = await supabase
-        .from(table)
-        .insert({
-          clerk_user_id: clerkId,
-          full_name: 'New User',
-          phone: user.primaryPhoneNumber?.phoneNumber ?? '',
-        })
-        .select('id')
-        .single();
-      if (cancelled) return;
-      if (createErr || !created) {
-        setAuthError(`Signed in, but couldn't create your ${role} profile: ${createErr?.message ?? 'unknown error'}`);
-        return;
-      }
-      if (role === 'landlord') {
+      const tryTenant = async () => {
+        const { data: tenantRow, error } = await supabase
+          .from('tenants').select('id, full_name, phone, room_id').eq('clerk_user_id', clerkId).maybeSingle();
+        if (cancelled) return true;
+        if (error) console.error(error);
+        if (tenantRow) {
+          setTenantProfileId(tenantRow.id);
+          setTenantName(tenantRow.full_name ?? '');
+          setTenantPhone(tenantRow.phone ?? '');
+          setTenantRoomId(tenantRow.room_id ? String(tenantRow.room_id) : null);
+          setRole('tenant');
+          setScreen('tenantDashboard');
+          return true;
+        }
+        return false;
+      };
+
+      const createLandlordProfile = async () => {
+        const { data: created, error: createErr } = await supabase
+          .from('landlords')
+          .insert({ clerk_user_id: clerkId, full_name: 'New User', phone: newPhone })
+          .select('id')
+          .single();
+        if (cancelled) return;
+        if (createErr || !created) {
+          setAuthError(`Signed in, but couldn't create your landlord profile: ${createErr?.message ?? 'unknown error'}`);
+          return;
+        }
         setLandlordId(created.id);
         setLandlordName('New User');
         setScreen('landlordDashboard');
-      } else {
-        setTenantProfileId(created.id);
-        setTenantName('New User');
-        setScreen('tenantDashboard');
+      };
+
+      // The role the user picked on the role-select screen (if any) takes
+      // priority — the same phone number can hold both a landlord and a
+      // tenant profile, so we must not just check landlords first blindly.
+      if (role === 'landlord') {
+        if (await tryLandlord()) return;
+        await createLandlordProfile();
+        return;
       }
+      if (role === 'tenant') {
+        if (await tryTenant()) return;
+        // New tenant: collect name/age/occupation before creating the
+        // profile, instead of silently defaulting to "New User".
+        setScreen('completeProfile');
+        return;
+      }
+
+      // No role chosen this session (e.g. app reopened with an existing
+      // session) — check both, and fall back to role-select if neither exists.
+      if (await tryLandlord()) return;
+      if (await tryTenant()) return;
+      setScreen('roleSelect');
     })();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authLoaded, isSignedIn, user?.id]);
+  }, [authLoaded, isSignedIn, user?.id, role]);
 
   const handleContinuePhone = async () => {
     if (!signIn || !signUp) return;
@@ -232,12 +269,49 @@ function AppScreens() {
     }
   };
 
+  const handleCompleteProfile = async () => {
+    if (!user) return;
+    setCompleteProfileError('');
+    setCompleteProfileSaving(true);
+    const newPhone = user.primaryPhoneNumber?.phoneNumber ?? '';
+    const { data: created, error } = await supabase
+      .from('tenants')
+      .insert({
+        clerk_user_id: user.id,
+        full_name: newTenantName.trim(),
+        phone: newPhone,
+        age: parseInt(newTenantAge, 10),
+        occupation: newTenantOccupation.trim(),
+      })
+      .select('id')
+      .single();
+    setCompleteProfileSaving(false);
+    if (error || !created) {
+      setCompleteProfileError(error?.message ?? 'Failed to save profile');
+      return;
+    }
+    setTenantProfileId(created.id);
+    setTenantName(newTenantName.trim());
+    setTenantPhone(newPhone);
+    setTenantRoomId(null);
+    setNewTenantName('');
+    setNewTenantAge('');
+    setNewTenantOccupation('');
+    setScreen('tenantDashboard');
+  };
+
   const handleSignOut = async () => {
     await signOut();
     setLandlordId(null);
     setLandlordName('');
     setTenantProfileId(null);
     setTenantName('');
+    setTenantPhone('');
+    setTenantRoomId(null);
+    setTenantRoomInfo(null);
+    setNewTenantName('');
+    setNewTenantAge('');
+    setNewTenantOccupation('');
     setRole(null);
     setPhone('');
     setOtp(['', '', '', '', '', '']);
@@ -256,6 +330,7 @@ function AppScreens() {
     if (fetchedProperties.length === 0) {
       setLandlordRooms([]);
       setLandlordPayments([]);
+      setRoomTenants([]);
       return { properties: fetchedProperties, rooms: [], payments: [] };
     }
 
@@ -269,17 +344,28 @@ function AppScreens() {
 
     if (fetchedRooms.length === 0) {
       setLandlordPayments([]);
+      setRoomTenants([]);
       return { properties: fetchedProperties, rooms: fetchedRooms, payments: [] };
     }
 
-    const { data: paymentsData, error: paymentsError } = await supabase
-      .from('payments')
-      .select('*')
-      .eq('paid_for_month', getCurrentMonthStart())
-      .in('room_id', fetchedRooms.map(r => r.id));
+    const roomIds = fetchedRooms.map(r => r.id);
+    const [{ data: paymentsData, error: paymentsError }, { data: tenantsData, error: tenantsError }] = await Promise.all([
+      supabase
+        .from('payments')
+        .select('*')
+        .eq('status', 'paid')
+        .eq('paid_for_month', getCurrentMonthStart())
+        .in('room_id', roomIds),
+      supabase
+        .from('tenants')
+        .select('*')
+        .in('room_id', roomIds),
+    ]);
     if (paymentsError) console.error(paymentsError);
+    if (tenantsError) console.error(tenantsError);
     const fetchedPayments = paymentsData ?? [];
     setLandlordPayments(fetchedPayments);
+    setRoomTenants(tenantsData ?? []);
 
     return { properties: fetchedProperties, rooms: fetchedRooms, payments: fetchedPayments };
   };
@@ -310,6 +396,49 @@ function AppScreens() {
     })();
     return () => { cancelled = true; };
   }, [screen]);
+
+  useEffect(() => {
+    if (screen !== 'tenantDashboard') return;
+    if (!tenantRoomId) {
+      setTenantRoomInfo(null);
+      setTenantRoomLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setTenantRoomLoading(true);
+    (async () => {
+      const { data: roomData, error: roomError } = await supabase
+        .from('rooms')
+        .select('room_number, rent_amount, properties(name, location)')
+        .eq('id', tenantRoomId)
+        .maybeSingle();
+      if (cancelled) return;
+      if (roomError) console.error(roomError);
+      if (roomData) {
+        const property = roomData.properties as unknown as { name: string; location: string } | null;
+        setTenantRoomInfo({
+          room_number: roomData.room_number,
+          rent_amount: roomData.rent_amount,
+          property_name: property?.name ?? '',
+          property_location: property?.location ?? '',
+        });
+      } else {
+        setTenantRoomInfo(null);
+      }
+
+      const { data: paymentRows, error: paymentError } = await supabase
+        .from('payments')
+        .select('id')
+        .eq('room_id', tenantRoomId)
+        .eq('status', 'paid')
+        .eq('paid_for_month', getCurrentMonthStart());
+      if (cancelled) return;
+      if (paymentError) console.error(paymentError);
+      setTenantRoomPaid((paymentRows?.length ?? 0) > 0);
+      setTenantRoomLoading(false);
+    })();
+    return () => { cancelled = true; };
+  }, [screen, tenantRoomId]);
 
   // Launches the picker, uploads the chosen image to Supabase Storage, and
   // returns its public URL. Callers own their own preview/error/loading state.
@@ -417,11 +546,11 @@ function AppScreens() {
     }
     const { data, error } = await supabase
       .from('room_requests')
-      .select('*')
+      .select('*, tenants(full_name, phone, age, occupation)')
       .eq('status', 'pending')
       .in('room_id', roomIds);
     if (error) console.error(error);
-    const requests = data ?? [];
+    const requests = (data as unknown as RoomRequest[]) ?? [];
     setRoomRequests(requests);
     return requests;
   };
@@ -491,25 +620,44 @@ function AppScreens() {
         room_number: room.room_number,
         rent_amount: room.rent_amount,
         is_occupied: room.is_occupied,
-        // Marking a room vacant again clears any stale assigned-tenant info.
-        tenant_name: room.is_occupied ? room.tenant_name : null,
-        tenant_phone: room.is_occupied ? room.tenant_phone : null,
       })
       .eq('id', room.id);
-    setSavingRoomId(null);
     if (error) {
+      setSavingRoomId(null);
       setEditPropertyError(error.message);
       return;
     }
+    if (!room.is_occupied) {
+      // Vacating a room clears the tenant's assignment too, so their Rent
+      // Due card doesn't keep pointing at a room they no longer have.
+      const occupant = roomTenants.find(t => t.room_id === room.id);
+      if (occupant) {
+        await supabase.from('tenants').update({ room_id: null }).eq('id', occupant.id);
+      }
+    }
+    setSavingRoomId(null);
     await refreshEditRooms();
   };
 
   const handleApproveRequest = async (request: RoomRequest) => {
+    if (!request.tenant_id) {
+      setEditPropertyError('This request has no linked tenant profile and cannot be approved.');
+      return;
+    }
     setRequestActionId(request.id);
     setEditPropertyError('');
+    const { error: tenantError } = await supabase
+      .from('tenants')
+      .update({ room_id: request.room_id })
+      .eq('id', request.tenant_id);
+    if (tenantError) {
+      setRequestActionId(null);
+      setEditPropertyError(tenantError.message);
+      return;
+    }
     const { error: roomError } = await supabase
       .from('rooms')
-      .update({ is_occupied: true, tenant_name: request.tenant_name, tenant_phone: request.tenant_phone })
+      .update({ is_occupied: true })
       .eq('id', request.room_id);
     if (roomError) {
       setRequestActionId(null);
@@ -517,11 +665,18 @@ function AppScreens() {
       return;
     }
     const { error: reqError } = await supabase.from('room_requests').update({ status: 'approved' }).eq('id', request.id);
-    setRequestActionId(null);
     if (reqError) {
+      setRequestActionId(null);
       setEditPropertyError(reqError.message);
       return;
     }
+    // A tenant can only hold one room — their other pending requests no longer apply.
+    await supabase
+      .from('room_requests')
+      .update({ status: 'declined' })
+      .eq('tenant_id', request.tenant_id)
+      .eq('status', 'pending');
+    setRequestActionId(null);
     await refreshEditRooms();
   };
 
@@ -538,13 +693,21 @@ function AppScreens() {
   };
 
   const handleLogPayment = async (room: Room) => {
+    const occupant = roomTenants.find(t => t.room_id === room.id);
+    if (!occupant) {
+      setEditPropertyError('No tenant found for this room.');
+      return;
+    }
     setLogPaymentSaving(true);
     setEditPropertyError('');
     const { error } = await supabase.from('payments').insert({
+      tenant_id: occupant.id,
       room_id: room.id,
       amount: parseFloat(logPaymentAmount),
       method: logPaymentMethod,
       paid_for_month: getCurrentMonthStart(),
+      status: 'paid',
+      paid_at: new Date().toISOString(),
     });
     setLogPaymentSaving(false);
     if (error) {
@@ -590,22 +753,23 @@ function AppScreens() {
   };
 
   const handleSendRequest = async (roomId: string | number) => {
+    if (!tenantProfileId) return;
     setRequestSubmitting(true);
     setRequestError('');
+    setRequestErrorRoomId(null);
     const { error } = await supabase.from('room_requests').insert({
       room_id: roomId,
-      tenant_name: requestTenantName.trim(),
-      tenant_phone: requestTenantPhone.trim(),
+      tenant_id: tenantProfileId,
+      tenant_name: tenantName,
+      tenant_phone: tenantPhone,
     });
     setRequestSubmitting(false);
     if (error) {
       setRequestError(error.message);
+      setRequestErrorRoomId(roomId);
       return;
     }
     setSentRequestRoomIds(prev => new Set(prev).add(roomId));
-    setRequestFormRoomId(null);
-    setRequestTenantName('');
-    setRequestTenantPhone('');
   };
 
   const handleOtpChange = (value: string, index: number) => {
@@ -629,12 +793,12 @@ function AppScreens() {
       <View style={s.container}>
         <Text style={s.heading}>Welcome to Casapay</Text>
         <Text style={s.subtitle}>How will you be using the app?</Text>
-        <TouchableOpacity style={s.cardLandlord} onPress={() => { setRole('landlord'); setScreen('signUp'); }}>
+        <TouchableOpacity style={s.cardLandlord} onPress={() => { setRole('landlord'); if (!isSignedIn) setScreen('signUp'); }}>
           <Text style={s.cardIcon}>🏠</Text>
           <Text style={s.cardTitle}>I'm a Landlord</Text>
           <Text style={s.cardDesc}>Manage properties and collect rent</Text>
         </TouchableOpacity>
-        <TouchableOpacity style={s.cardTenant} onPress={() => { setRole('tenant'); setScreen('signUp'); }}>
+        <TouchableOpacity style={s.cardTenant} onPress={() => { setRole('tenant'); if (!isSignedIn) setScreen('signUp'); }}>
           <Text style={s.cardIcon}>🔑</Text>
           <Text style={s.cardTitle}>I'm a Tenant</Text>
           <Text style={s.cardDesc}>Find rooms and pay rent easily</Text>
@@ -695,6 +859,40 @@ function AppScreens() {
           <Text style={s.buttonText}>{authSubmitting ? 'Verifying…' : 'Verify & Continue →'}</Text>
         </TouchableOpacity>
         <TouchableOpacity onPress={handleContinuePhone}><Text style={s.resend}>Didn't receive it? Resend code</Text></TouchableOpacity>
+      </KeyboardAvoidingView>
+    );
+  }
+
+  if (screen === 'completeProfile') {
+    return (
+      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <ScrollView style={{ flex: 1, width: '100%' }} contentContainerStyle={{ alignItems: 'center', paddingTop: 60, paddingBottom: 24 }}>
+          <Text style={s.heading}>🔑 Complete Your Profile</Text>
+          <Text style={s.subtitle}>Landlords use this to confirm who's renting before approving a request</Text>
+          <View style={s.inputContainer}>
+            <Text style={s.inputLabel}>Full Name</Text>
+            <TextInput style={s.input} placeholder="e.g. Ama Serwaa" placeholderTextColor="#556677" value={newTenantName} onChangeText={setNewTenantName} autoCorrect={false} />
+          </View>
+          <View style={s.inputContainer}>
+            <Text style={s.inputLabel}>Age</Text>
+            <TextInput style={s.input} placeholder="e.g. 27" placeholderTextColor="#556677" keyboardType="number-pad" value={newTenantAge} onChangeText={setNewTenantAge} />
+          </View>
+          <View style={s.inputContainer}>
+            <Text style={s.inputLabel}>Occupation</Text>
+            <TextInput style={s.input} placeholder="e.g. Nurse" placeholderTextColor="#556677" value={newTenantOccupation} onChangeText={setNewTenantOccupation} autoCorrect={false} />
+          </View>
+          {completeProfileError ? <Text style={s.errorText}>{completeProfileError}</Text> : null}
+          <TouchableOpacity
+            style={[
+              s.button,
+              (completeProfileSaving || !newTenantName.trim() || !(parseInt(newTenantAge, 10) > 0) || !newTenantOccupation.trim()) && s.buttonDisabled,
+            ]}
+            disabled={completeProfileSaving || !newTenantName.trim() || !(parseInt(newTenantAge, 10) > 0) || !newTenantOccupation.trim()}
+            onPress={handleCompleteProfile}
+          >
+            <Text style={s.buttonText}>{completeProfileSaving ? 'Saving…' : 'Continue →'}</Text>
+          </TouchableOpacity>
+        </ScrollView>
       </KeyboardAvoidingView>
     );
   }
@@ -869,7 +1067,9 @@ function AppScreens() {
           </TouchableOpacity>
 
           <Text style={[s.sectionTitle, { paddingHorizontal: 0, alignSelf: 'flex-start' }]}>Rooms</Text>
-          {editRooms.map(room => (
+          {editRooms.map(room => {
+            const occupant = roomTenants.find(t => t.room_id === room.id);
+            return (
             <View key={room.id} style={s.roomEditRow}>
               <View style={s.roomEditFields}>
                 <TextInput
@@ -890,11 +1090,11 @@ function AppScreens() {
                 />
               </View>
 
-              {room.is_occupied && room.tenant_name ? (
-                <Text style={s.roomTenantInfo}>🧑 {room.tenant_name} · {room.tenant_phone}</Text>
+              {room.is_occupied && occupant ? (
+                <Text style={s.roomTenantInfo}>🧑 {occupant.full_name} · {occupant.phone}</Text>
               ) : null}
 
-              {room.is_occupied && room.tenant_name ? (
+              {room.is_occupied && occupant ? (
                 landlordPayments.some(p => p.room_id === room.id) ? (
                   <Text style={s.paidBadge}>✅ Paid (this month)</Text>
                 ) : logPaymentRoomId === room.id ? (
@@ -945,7 +1145,12 @@ function AppScreens() {
                 <View style={s.requestsList}>
                   {roomRequests.filter(rq => rq.room_id === room.id).map(rq => (
                     <View key={rq.id} style={s.requestRow}>
-                      <Text style={s.requestText}>📩 {rq.tenant_name} · {rq.tenant_phone}</Text>
+                      <Text style={s.requestText}>
+                        📩 {rq.tenants?.full_name ?? rq.tenant_name} · {rq.tenants?.phone ?? rq.tenant_phone}
+                      </Text>
+                      <Text style={s.requestSubText}>
+                        {rq.tenants?.age ? `${rq.tenants.age} yrs old` : 'Age not set'} · {rq.tenants?.occupation ?? 'Occupation not set'}
+                      </Text>
                       <View style={s.roomEditActions}>
                         <TouchableOpacity style={s.roomEditSaveBtn} onPress={() => handleApproveRequest(rq)} disabled={requestActionId === rq.id}>
                           <Text style={s.roomEditSaveBtnText}>{requestActionId === rq.id ? '…' : 'Approve'}</Text>
@@ -990,7 +1195,8 @@ function AppScreens() {
                 </View>
               )}
             </View>
-          ))}
+            );
+          })}
 
           <View style={s.addRoomRow}>
             <View style={s.roomEditFields}>
@@ -1022,17 +1228,30 @@ function AppScreens() {
             <Text style={s.avatarText}>{(tenantName || 'T').charAt(0).toUpperCase()}</Text>
           </TouchableOpacity>
         </View>
-        <View style={s.rentCard}>
-          <View style={s.rentCardTop}>
-            <Text style={s.rentCardLabel}>Rent Due</Text>
-            <Text style={s.rentCardDate}>Due: June 1, 2026</Text>
+        {tenantRoomLoading ? (
+          <ActivityIndicator color="#3498DB" style={{ marginTop: 20 }} />
+        ) : tenantRoomInfo ? (
+          <View style={s.rentCard}>
+            <View style={s.rentCardTop}>
+              <Text style={s.rentCardLabel}>{tenantRoomPaid ? 'Rent Status' : 'Rent Due'}</Text>
+              {!tenantRoomPaid ? <Text style={s.rentCardDate}>This month</Text> : null}
+            </View>
+            <Text style={s.rentCardAmount}>GH₵ {tenantRoomInfo.rent_amount}</Text>
+            <Text style={s.rentCardRoom}>Room {tenantRoomInfo.room_number} — {tenantRoomInfo.property_name}</Text>
+            {tenantRoomPaid ? (
+              <Text style={s.paidBadge}>✅ Paid this month</Text>
+            ) : (
+              <TouchableOpacity style={s.payButton} onPress={() => setScreen('payment')}>
+                <Text style={s.payButtonText}>💳 Pay Rent Now</Text>
+              </TouchableOpacity>
+            )}
           </View>
-          <Text style={s.rentCardAmount}>GH₵ 800</Text>
-          <Text style={s.rentCardRoom}>Room 4B — Sunshine Hostel</Text>
-          <TouchableOpacity style={s.payButton} onPress={() => setScreen('payment')}>
-            <Text style={s.payButtonText}>💳 Pay Rent Now</Text>
-          </TouchableOpacity>
-        </View>
+        ) : (
+          <View style={s.rentCard}>
+            <Text style={s.rentCardLabel}>No room yet</Text>
+            <Text style={s.rentCardRoom}>Request an available room below to get started.</Text>
+          </View>
+        )}
         <Text style={s.sectionTitle}>Available Rooms</Text>
         {tenantLoading ? (
           <ActivityIndicator color="#3498DB" style={{ marginTop: 20 }} />
@@ -1053,34 +1272,20 @@ function AppScreens() {
                 <Text style={s.roomLocation}>📍 {r.properties?.location ?? ''}</Text>
                 <Text style={s.roomPrice}>GH₵ {r.rent_amount}<Text style={s.roomPer}>/month</Text></Text>
 
-                {!r.is_occupied ? (
+                {!r.is_occupied && !tenantRoomId ? (
                   sentRequestRoomIds.has(r.id) ? (
                     <Text style={s.requestSentText}>✓ Request Sent</Text>
-                  ) : requestFormRoomId === r.id ? (
-                    <View style={s.requestForm}>
-                      <TextInput style={s.roomEditInput} placeholder="Your Name" placeholderTextColor="#556677" value={requestTenantName} onChangeText={setRequestTenantName} autoCorrect={false} />
-                      <TextInput style={s.roomEditInput} placeholder="Phone Number" placeholderTextColor="#556677" keyboardType="phone-pad" value={requestTenantPhone} onChangeText={setRequestTenantPhone} />
-                      {requestError ? <Text style={s.errorText}>{requestError}</Text> : null}
-                      <View style={s.roomEditActions}>
-                        <TouchableOpacity
-                          style={s.roomEditSaveBtn}
-                          onPress={() => handleSendRequest(r.id)}
-                          disabled={requestSubmitting || !requestTenantName.trim() || !requestTenantPhone.trim()}
-                        >
-                          <Text style={s.roomEditSaveBtnText}>{requestSubmitting ? 'Sending…' : 'Send Request'}</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity style={s.roomEditDeleteBtn} onPress={() => { setRequestFormRoomId(null); setRequestError(''); }}>
-                          <Text style={s.roomEditDeleteBtnText}>Cancel</Text>
-                        </TouchableOpacity>
-                      </View>
-                    </View>
                   ) : (
-                    <TouchableOpacity
-                      style={s.requestButton}
-                      onPress={() => { setRequestFormRoomId(r.id); setRequestTenantName(''); setRequestTenantPhone(''); setRequestError(''); }}
-                    >
-                      <Text style={s.requestButtonText}>Request to Rent</Text>
-                    </TouchableOpacity>
+                    <>
+                      <TouchableOpacity
+                        style={s.requestButton}
+                        onPress={() => handleSendRequest(r.id)}
+                        disabled={requestSubmitting}
+                      >
+                        <Text style={s.requestButtonText}>{requestSubmitting ? 'Sending…' : 'Request to Rent'}</Text>
+                      </TouchableOpacity>
+                      {requestError && requestErrorRoomId === r.id ? <Text style={s.errorText}>{requestError}</Text> : null}
+                    </>
                   )
                 ) : null}
               </View>
@@ -1103,8 +1308,8 @@ function AppScreens() {
         </View>
         <View style={s.paymentSummary}>
           <Text style={s.paymentLabel}>Amount to Pay</Text>
-          <Text style={s.paymentAmount}>GH₵ 800</Text>
-          <Text style={s.paymentRoom}>Room 4B — Sunshine Hostel</Text>
+          <Text style={s.paymentAmount}>GH₵ {tenantRoomInfo?.rent_amount ?? 0}</Text>
+          <Text style={s.paymentRoom}>Room {tenantRoomInfo?.room_number} — {tenantRoomInfo?.property_name}</Text>
         </View>
         <Text style={s.sectionTitle}>Choose Payment Method</Text>
         <TouchableOpacity style={s.momoCard}>
@@ -1137,7 +1342,7 @@ function AppScreens() {
           </View>
         </View>
         <TouchableOpacity style={s.confirmPayButton}>
-          <Text style={s.confirmPayText}>💳 Confirm Payment — GH₵ 800</Text>
+          <Text style={s.confirmPayText}>💳 Confirm Payment — GH₵ {tenantRoomInfo?.rent_amount ?? 0}</Text>
         </TouchableOpacity>
         <Text style={s.paymentNote}>
           🔒 Secured by Paystack. You'll receive a prompt on your phone to approve the payment.
@@ -1232,7 +1437,8 @@ const s = StyleSheet.create({
   methodChipTextActive: { color: '#2ECC71', fontWeight: 'bold' },
   requestsList: { marginBottom: 8, gap: 8 },
   requestRow: { backgroundColor: '#0A1628', borderRadius: 10, padding: 10 },
-  requestText: { color: '#FFFFFF', fontSize: 12, marginBottom: 6 },
+  requestText: { color: '#FFFFFF', fontSize: 12, marginBottom: 2 },
+  requestSubText: { color: '#8899AA', fontSize: 11, marginBottom: 6 },
   requestButton: { marginTop: 10, backgroundColor: '#3498DB', borderRadius: 10, paddingVertical: 10, alignItems: 'center' },
   requestButtonText: { color: '#FFFFFF', fontSize: 13, fontWeight: 'bold' },
   requestSentText: { marginTop: 10, color: '#2ECC71', fontSize: 13, fontWeight: 'bold' },

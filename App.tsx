@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { StyleSheet, Text, View, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Image } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { ClerkProvider, useAuth, useUser } from '@clerk/expo';
+import { registerForPushNotifications, scheduleRentReminders } from './notifications';
 import { useSignIn, useSignUp } from '@clerk/expo/legacy';
 import { tokenCache } from '@clerk/expo/token-cache';
 import { supabase } from './supabase';
@@ -73,6 +74,14 @@ function AppScreens() {
   const [tenantRoomInfo, setTenantRoomInfo] = useState<{ room_number: string; rent_amount: number; unit_type: string | null; property_name: string; property_location: string } | null>(null);
   const [tenantRoomPaid, setTenantRoomPaid] = useState(false);
   const [tenantRoomLoading, setTenantRoomLoading] = useState(true);
+  useEffect(() => {
+  if (screen === 'tenantDashboard') {
+    registerForPushNotifications();
+    const dueDate = new Date();
+    dueDate.setDate(dueDate.getDate() + 7);
+    scheduleRentReminders(800, dueDate, tenantName || 'Tenant');
+  }
+}, [screen]);
 
   const [newTenantName, setNewTenantName] = useState('');
   const [newTenantAge, setNewTenantAge] = useState('');
@@ -1270,6 +1279,7 @@ function AppScreens() {
   }
 
   if (screen === 'tenantDashboard') {
+    
     return (
       <ScrollView style={{ flex: 1, backgroundColor: '#0A1628' }}>
         <View style={s.dashHeader}>

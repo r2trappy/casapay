@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { StyleSheet, Text, View, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Image } from 'react-native';
+import { StyleSheet, Text, View, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Image, Alert } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { ClerkProvider, useAuth, useUser } from '@clerk/expo';
 import { registerForPushNotifications, scheduleRentReminders } from './notifications';
@@ -9,7 +9,7 @@ import { supabase } from './supabase';
 
 const CLERK_PUBLISHABLE_KEY = process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY!;
 
-type Screen = 'splash' | 'roleSelect' | 'signUp' | 'otp' | 'completeProfile' | 'landlordDashboard' | 'tenantDashboard' | 'payment' | 'addProperty' | 'propertyDetail';
+type Screen = 'splash' | 'roleSelect' | 'signUp' | 'otp' | 'completeProfile' | 'landlordDashboard' | 'tenantDashboard' | 'payment' | 'addProperty' | 'propertyDetail' |'kycUpload';
 type Role = 'landlord' | 'tenant' | null;
 
 const UNIT_TYPES = ['Single Room', 'Self-Contained', 'Studio', 'One Bedroom', 'Two Bedroom', 'Three Bedroom', 'Shop', 'Office'] as const;
@@ -55,6 +55,40 @@ function AppScreens() {
   const { user } = useUser();
   const { signIn, setActive } = useSignIn();
   const { signUp } = useSignUp();
+
+  const [kycImage, setKycImage] = useState<string | null>(null);
+  const [kycLoading, setKycLoading] = useState(false);
+  const [kycSuccess, setKycSuccess] = useState(false);
+
+  const pickImage = async () => {
+  const result = await ImagePicker.launchImageLibraryAsync({
+  mediaTypes: ImagePicker.MediaTypeOptions.Images,
+  allowsEditing: true,
+  quality: 0.8,
+  });
+if (!result.canceled && result.assets[0]) {
+setKycImage(result.assets[0].uri);
+}
+};
+
+const submitKyc = async () => {
+if (!kycImage) return;
+setKycLoading(true);
+try {
+const response = await fetch(kycImage);
+const blob = await response.blob();
+const fileName = `kyc_${Date.now()}.jpg`;
+const { error } = await supabase.storage
+.from('kyc-documents')
+.upload(fileName, blob, { contentType: 'image/jpeg' });
+if (error) throw error;
+setKycSuccess(true);
+} catch (err) {
+Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your connection and try again.');
+} finally {
+  setKycLoading(false)}
+};
+
 
   const [screen, setScreen] = useState<Screen>('splash');
   const [role, setRole] = useState<Role>(null);
@@ -1425,7 +1459,51 @@ function AppScreens() {
       </ScrollView>
     );
   }
+
+  if (screen === 'kycUpload') {
+
+if (kycSuccess) {
+return (
+<View style={[s.container, { justifyContent: 'center' }]}>
+<Text style={{ fontSize: 60, textAlign: 'center' }}>✅</Text>
+<Text style={[s.heading, { marginTop: 16 }]}>Submitted!</Text>
+<Text style={s.subtitle}>Your Ghana Card has been submitted. Verification usually takes 24 to 48 hours.</Text>
+<TouchableOpacity style={s.button} onPress={() => setScreen('tenantDashboard')}>
+<Text style={s.buttonText}>Back to Dashboard</Text>
+</TouchableOpacity>
+</View>
+);
 }
+
+return (
+<ScrollView style={{ flex: 1, backgroundColor: '#0A1628' }}>
+<View style={s.dashHeader}>
+<TouchableOpacity onPress={() => setScreen('tenantDashboard')}>
+<Text style={s.backText}>← Back</Text>
+</TouchableOpacity>
+<Text style={s.heading}>Verify Identity</Text>
+<View style={{ width: 40 }} />
+</View>
+<Text style={[s.subtitle, { marginHorizontal: 24 }]}>Upload a clear photo of your Ghana Card to verify your identity. This helps landlords trust you as a tenant.</Text>
+<TouchableOpacity onPress={pickImage} style={{ margin: 16, backgroundColor: '#1A2E4A', borderRadius: 16, padding: 40, alignItems: 'center', borderWidth: 2, borderColor: '#F39C12', borderStyle: 'dashed' }}>
+{kycImage ? (
+<Image source={{ uri: kycImage }} style={{ width: 280, height: 180, borderRadius: 12 }} />
+) : (
+<>
+<Text style={{ fontSize: 48, textAlign: 'center' }}>📷</Text>
+<Text style={{ color: '#F39C12', marginTop: 12, fontSize: 16, textAlign: 'center' }}>Tap to upload your Ghana Card</Text>
+</>
+)}
+</TouchableOpacity>
+<TouchableOpacity style={[s.button, { margin: 16 }, (!kycImage || kycLoading) && s.buttonDisabled]} disabled={!kycImage || kycLoading} onPress={submitKyc}>
+{kycLoading ? <ActivityIndicator color="#fff" /> : <Text style={s.buttonText}>Submit Ghana Card</Text>}
+</TouchableOpacity>
+</ScrollView>
+);
+}
+
+}
+
 
 const s = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#0A1628', alignItems: 'center', justifyContent: 'center', padding: 24 },

@@ -4,6 +4,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { ClerkProvider, useAuth, useUser } from '@clerk/expo';
 import { registerForPushNotifications, scheduleRentReminders } from './notifications';
 import { useSignIn, useSignUp } from '@clerk/expo/legacy';
+// Stores Clerk authentication tokens securely on the device
 import { tokenCache } from '@clerk/expo/token-cache';
 import { supabase } from './supabase';  
 
@@ -258,6 +259,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authLoaded, isSignedIn, user?.id, role]);
 
+  // Sends the OTP SMS to the tenant or landlord phone number via Clerk
   const handleContinuePhone = async () => {
     if (!signIn || !signUp) return;
     setAuthError('');
@@ -293,6 +295,8 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     }
   };
 
+  // Verifies the OTP code entered by the user and completes sign in
+  // Verifies the OTP code entered by the user and completes sign in
   const handleVerifyOtp = async () => {
     if (!signIn || !signUp) return;
     setAuthError('');
@@ -832,6 +836,8 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     setSentRequestRoomIds(prev => new Set(prev).add(roomId));
   };
 
+  // Handles input for each OTP digit box and auto-advances to the next box
+  // Handles input for each OTP digit box and auto-advances to the next box
   const handleOtpChange = (value: string, index: number) => {
     const newOtp = [...otp];
     newOtp[index] = value;
@@ -839,6 +845,8 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     if (value && index < 5) inputs.current[index + 1]?.focus();
   };
 
+  // ==================== SPLASH SCREEN ====================
+  // ==================== SPLASH SCREEN ====================
   if (screen === 'splash') {
     return (
       <View style={s.container}>
@@ -848,6 +856,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     );
   }
 
+  // ==================== ROLE SELECTION SCREEN ====================
   if (screen === 'roleSelect') {
     return (
       <View style={s.container}>
@@ -867,6 +876,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     );
   }
 
+  // ==================== SIGN UP SCREEN ====================
   if (screen === 'signUp') {
     return (
       <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
@@ -896,6 +906,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     );
   }
 
+  // ==================== OTP VERIFICATION SCREEN ====================
   if (screen === 'otp') {
     const otpComplete = otp.every(d => d !== '');
     return (
@@ -957,6 +968,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     );
   }
 
+  // ==================== LANDLORD DASHBOARD ====================
   if (screen === 'landlordDashboard') {
     return (
       <ScrollView style={{ flex: 1, backgroundColor: '#0A1628' }}>
@@ -1319,6 +1331,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     );
   }
 
+  // ==================== TENANT DASHBOARD ====================
   if (screen === 'tenantDashboard') {
     
     return (
@@ -1421,6 +1434,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     );
   }
 
+  // ==================== PAYMENT SCREEN ====================
   if (screen === 'payment') {
     return (
       <ScrollView style={{ flex: 1, backgroundColor: '#0A1628' }}>

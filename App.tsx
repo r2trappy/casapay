@@ -5,7 +5,7 @@ import { ClerkProvider, useAuth, useUser } from '@clerk/expo';
 import { registerForPushNotifications, scheduleRentReminders } from './notifications';
 import { useSignIn, useSignUp } from '@clerk/expo/legacy';
 import { tokenCache } from '@clerk/expo/token-cache';
-import { supabase } from './supabase';
+import { supabase } from './supabase';  
 
 const CLERK_PUBLISHABLE_KEY = process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY!;
 
@@ -986,11 +986,18 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
           </View>
         </View>
         <Text style={s.sectionTitle}>Your Properties</Text>
+  
         {landlordLoading ? (
-          <ActivityIndicator color="#2ECC71" style={{ marginTop: 20 }} />
-        ) : (
-          properties.map(p => {
-            const propRooms = landlordRooms.filter(r => r.property_id === p.id);
+  <View style={{ alignItems: 'center', padding: 40 }}>
+    <ActivityIndicator size="large" color="#2ECC71" />
+    <Text style={{ color: '#8899AA', marginTop: 12 }}>Loading properties...</Text>
+  </View>) : properties.length === 0 ? (
+  <View style={{ alignItems: 'center', padding: 40 }}>
+    <Text style={{ fontSize: 48, textAlign: 'center' }}>🏠</Text>
+    <Text style={{ color: '#FFFFFF', fontSize: 18, fontWeight: 'bold', marginTop: 16, textAlign: 'center' }}>No properties yet</Text>
+    <Text style={{ color: '#8899AA', textAlign: 'center', marginTop: 8 }}>Tap the button below to add your first property.</Text>
+  </View>) : (
+      properties.map(p => {    const propRooms = landlordRooms.filter(r => r.property_id === p.id);
             const occupied = propRooms.filter(r => r.is_occupied).length;
             const paidRoomIds = new Set(landlordPayments.map(pay => pay.room_id));
             const paidCount = propRooms.filter(r => r.is_occupied && paidRoomIds.has(r.id)).length;
@@ -1351,7 +1358,16 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         )}
         <Text style={s.sectionTitle}>Available Units</Text>
         {tenantLoading ? (
-          <ActivityIndicator color="#3498DB" style={{ marginTop: 20 }} />
+          <View style={{ alignItems: 'center', padding: 40 }}>
+            <ActivityIndicator size="large" color="#3498DB" />
+            <Text style={{ color: '#8899AA', marginTop: 12 }}>Loading rooms...</Text>
+          </View>
+        ) : tenantRooms.length === 0 ? (
+          <View style={{ alignItems: 'center', padding: 40 }}>
+            <Text style={{ fontSize: 48, textAlign: 'center' }}>🔑</Text>
+            <Text style={{ color: '#FFFFFF', fontSize: 18, fontWeight: 'bold', marginTop: 16, textAlign: 'center' }}>No rooms available</Text>
+            <Text style={{ color: '#8899AA', textAlign: 'center', marginTop: 8 }}>Check back soon for available rooms.</Text>
+          </View>
         ) : (
           tenantRooms.map(r => (
             <View key={r.id} style={s.roomCard}>

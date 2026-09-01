@@ -1,8 +1,10 @@
 import { useState, useRef, useEffect } from 'react';
-import { StyleSheet, Text, View, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Image } from 'react-native';
+import { StyleSheet, Text, View, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Image, Alert } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { ClerkProvider, useAuth, useUser } from '@clerk/expo';
+import { registerForPushNotifications, scheduleRentReminders } from './notifications';
 import { useSignIn, useSignUp } from '@clerk/expo/legacy';
+// Stores Clerk authentication tokens securely on the device
 import { tokenCache } from '@clerk/expo/token-cache';
 import { Feather } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -57,7 +59,7 @@ function Avatar({ label, colors, photoUrl }: { label: string; colors: [string, s
   );
 }
 
-type Screen = 'splash' | 'roleSelect' | 'signUp' | 'otp' | 'completeProfile' | 'editProfile' | 'landlordDashboard' | 'editLandlordProfile' | 'requests' | 'withdraw' | 'tenantDashboard' | 'browseRooms' | 'payment' | 'addProperty' | 'propertyDetail';
+type Screen = 'splash' | 'roleSelect' | 'signUp' | 'otp' | 'completeProfile' | 'editProfile' | 'landlordDashboard' | 'editLandlordProfile' | 'requests' | 'withdraw' | 'tenantDashboard' | 'browseRooms' | 'payment' | 'addProperty' | 'propertyDetail' | 'kycUpload';
 type Role = 'landlord' | 'tenant' | null;
 
 const UNIT_TYPES = ['Single Room', 'Self-Contained', 'Studio', 'One Bedroom', 'Two Bedroom', 'Three Bedroom', 'Shop', 'Office'] as const;
@@ -159,6 +161,40 @@ function AppScreens() {
   const { signIn, setActive } = useSignIn();
   const { signUp } = useSignUp();
 
+  const [kycImage, setKycImage] = useState<string | null>(null);
+  const [kycLoading, setKycLoading] = useState(false);
+  const [kycSuccess, setKycSuccess] = useState(false);
+
+  const pickImage = async () => {
+  const result = await ImagePicker.launchImageLibraryAsync({
+  mediaTypes: ImagePicker.MediaTypeOptions.Images,
+  allowsEditing: true,
+  quality: 0.8,
+  });
+if (!result.canceled && result.assets[0]) {
+setKycImage(result.assets[0].uri);
+}
+};
+
+const submitKyc = async () => {
+if (!kycImage) return;
+setKycLoading(true);
+try {
+const response = await fetch(kycImage);
+const blob = await response.blob();
+const fileName = `kyc_${Date.now()}.jpg`;
+const { error } = await supabase.storage
+.from('kyc-documents')
+.upload(fileName, blob, { contentType: 'image/jpeg' });
+if (error) throw error;
+setKycSuccess(true);
+} catch (err) {
+Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your connection and try again.');
+} finally {
+  setKycLoading(false)}
+};
+
+
   const [screen, setScreen] = useState<Screen>('splash');
   const [role, setRole] = useState<Role>(null);
   const [phone, setPhone] = useState('');
@@ -187,6 +223,18 @@ function AppScreens() {
   const [tenantRoomAssignedAt, setTenantRoomAssignedAt] = useState<string | null>(null);
   const [tenantPaymentHistory, setTenantPaymentHistory] = useState<Payment[]>([]);
   const [tenantOverdueMonths, setTenantOverdueMonths] = useState(0);
+
+  // Local push-notification reminder (Gilson) — separate channel from the
+  // Arkesel SMS reminders, doesn't need any API key. Still using a
+  // placeholder amount/due date until wired up to the tenant's actual room.
+  useEffect(() => {
+    if (screen === 'tenantDashboard') {
+      registerForPushNotifications();
+      const dueDate = new Date();
+      dueDate.setDate(dueDate.getDate() + 7);
+      scheduleRentReminders(800, dueDate, tenantName || 'Tenant');
+    }
+  }, [screen]);
 
   const [newTenantName, setNewTenantName] = useState('');
   const [newTenantAge, setNewTenantAge] = useState('');
@@ -363,6 +411,7 @@ function AppScreens() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authLoaded, isSignedIn, user?.id, role]);
 
+  // Sends the OTP SMS to the tenant or landlord phone number via Clerk
   const handleContinuePhone = async () => {
     if (!signIn || !signUp) return;
     setAuthError('');
@@ -401,6 +450,8 @@ function AppScreens() {
     }
   };
 
+  // Verifies the OTP code entered by the user and completes sign in
+  // Verifies the OTP code entered by the user and completes sign in
   const handleVerifyOtp = async () => {
     if (!signIn || !signUp) return;
     setAuthError('');
@@ -1298,6 +1349,8 @@ function AppScreens() {
     setSentRequestRoomIds(prev => new Set(prev).add(roomId));
   };
 
+  // Handles input for each OTP digit box and auto-advances to the next box
+  // Handles input for each OTP digit box and auto-advances to the next box
   const handleOtpChange = (value: string, index: number) => {
     const newOtp = [...otp];
     newOtp[index] = value;
@@ -1305,6 +1358,8 @@ function AppScreens() {
     if (value && index < 5) inputs.current[index + 1]?.focus();
   };
 
+  // ==================== SPLASH SCREEN ====================
+  // ==================== SPLASH SCREEN ====================
   if (screen === 'splash') {
     return (
       <View style={s.container}>
@@ -1314,6 +1369,7 @@ function AppScreens() {
     );
   }
 
+  // ==================== ROLE SELECTION SCREEN ====================
   if (screen === 'roleSelect') {
     return (
       <View style={s.container}>
@@ -1333,6 +1389,7 @@ function AppScreens() {
     );
   }
 
+  // ==================== SIGN UP SCREEN ====================
   if (screen === 'signUp') {
     return (
       <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
@@ -1362,6 +1419,7 @@ function AppScreens() {
     );
   }
 
+  // ==================== OTP VERIFICATION SCREEN ====================
   if (screen === 'otp') {
     const otpComplete = otp.every(d => d !== '');
     return (
@@ -1459,6 +1517,7 @@ function AppScreens() {
     );
   }
 
+  // ==================== LANDLORD DASHBOARD ====================
   if (screen === 'landlordDashboard') {
     return (
       <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }}>
@@ -1524,8 +1583,18 @@ function AppScreens() {
         </TouchableOpacity>
 
         <Text style={s.sectionTitle}>Your Properties</Text>
+  
         {landlordLoading ? (
-          <ActivityIndicator color={COLORS.emerald} style={{ marginTop: 20 }} />
+          <View style={{ alignItems: 'center', padding: 40 }}>
+            <ActivityIndicator size="large" color={COLORS.emerald} />
+            <Text style={{ color: COLORS.textMuted, marginTop: 12, fontFamily: FONT_BODY_REGULAR }}>Loading properties…</Text>
+          </View>
+        ) : properties.length === 0 ? (
+          <View style={{ alignItems: 'center', padding: 40 }}>
+            <Feather name="home" size={40} color={COLORS.textMuted} />
+            <Text style={{ color: COLORS.text, fontSize: 16, marginTop: 16, textAlign: 'center', fontFamily: FONT_DISPLAY }}>No properties yet</Text>
+            <Text style={{ color: COLORS.textMuted, textAlign: 'center', marginTop: 8, fontFamily: FONT_BODY_REGULAR }}>Tap the button below to add your first property.</Text>
+          </View>
         ) : (
           properties.map(p => {
             const propRooms = landlordRooms.filter(r => r.property_id === p.id);
@@ -2136,7 +2205,9 @@ function AppScreens() {
     );
   }
 
+  // ==================== TENANT DASHBOARD ====================
   if (screen === 'tenantDashboard') {
+    
     return (
       <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }}>
         <View style={s.dashHeader}>
@@ -2337,6 +2408,7 @@ function AppScreens() {
     );
   }
 
+  // ==================== PAYMENT SCREEN ====================
   if (screen === 'payment') {
     const remainingBalance = Math.max(0, (tenantRoomInfo?.rent_amount ?? 0) - tenantPaidThisMonth);
     return (
@@ -2484,7 +2556,51 @@ function AppScreens() {
       </ScrollView>
     );
   }
+
+  if (screen === 'kycUpload') {
+
+if (kycSuccess) {
+return (
+<View style={[s.container, { justifyContent: 'center' }]}>
+<Text style={{ fontSize: 60, textAlign: 'center' }}>✅</Text>
+<Text style={[s.heading, { marginTop: 16 }]}>Submitted!</Text>
+<Text style={s.subtitle}>Your Ghana Card has been submitted. Verification usually takes 24 to 48 hours.</Text>
+<TouchableOpacity style={s.button} onPress={() => setScreen('tenantDashboard')}>
+<Text style={s.buttonText}>Back to Dashboard</Text>
+</TouchableOpacity>
+</View>
+);
 }
+
+return (
+<ScrollView style={{ flex: 1, backgroundColor: '#0A1628' }}>
+<View style={s.dashHeader}>
+<TouchableOpacity onPress={() => setScreen('tenantDashboard')}>
+<Text style={s.backText}>← Back</Text>
+</TouchableOpacity>
+<Text style={s.heading}>Verify Identity</Text>
+<View style={{ width: 40 }} />
+</View>
+<Text style={[s.subtitle, { marginHorizontal: 24 }]}>Upload a clear photo of your Ghana Card to verify your identity. This helps landlords trust you as a tenant.</Text>
+<TouchableOpacity onPress={pickImage} style={{ margin: 16, backgroundColor: '#1A2E4A', borderRadius: 16, padding: 40, alignItems: 'center', borderWidth: 2, borderColor: '#F39C12', borderStyle: 'dashed' }}>
+{kycImage ? (
+<Image source={{ uri: kycImage }} style={{ width: 280, height: 180, borderRadius: 12 }} />
+) : (
+<>
+<Text style={{ fontSize: 48, textAlign: 'center' }}>📷</Text>
+<Text style={{ color: '#F39C12', marginTop: 12, fontSize: 16, textAlign: 'center' }}>Tap to upload your Ghana Card</Text>
+</>
+)}
+</TouchableOpacity>
+<TouchableOpacity style={[s.button, { margin: 16 }, (!kycImage || kycLoading) && s.buttonDisabled]} disabled={!kycImage || kycLoading} onPress={submitKyc}>
+{kycLoading ? <ActivityIndicator color="#fff" /> : <Text style={s.buttonText}>Submit Ghana Card</Text>}
+</TouchableOpacity>
+</ScrollView>
+);
+}
+
+}
+
 
 const s = StyleSheet.create({
   container: { flex: 1, backgroundColor: COLORS.bg, alignItems: 'center', justifyContent: 'center', padding: 24 },

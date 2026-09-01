@@ -5,8 +5,7 @@
 // all. Even so, the callback body's own fields aren't trusted beyond the
 // reference used to look up which row to check — the actual paid/failed
 // decision always comes from re-fetching status via Verify Transaction with
-// our own server-held credentials, same defensive pattern as the (now
-// retired) Moolre webhook.
+// our own server-held credentials rather than trusting the callback body.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { verifyTransaction, verifyWebhookSignature } from '../_shared/paystack.ts';
 

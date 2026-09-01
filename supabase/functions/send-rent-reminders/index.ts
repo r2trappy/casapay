@@ -92,8 +92,8 @@ Deno.serve(async (req) => {
   if (reminders.length === 0) return json({ sent: 0 });
 
   // Arkesel's send call takes one shared message per call, not a
-  // per-recipient personalized array like Moolre's — each tenant's
-  // (differently worded) reminder is its own request.
+  // per-recipient personalized array — each tenant's (differently worded)
+  // reminder is its own request.
   const results = await Promise.all(
     reminders.map(r => sendSms([toArkeselMsisdn(r.phone)], r.message))
   );

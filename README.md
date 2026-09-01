@@ -7,7 +7,7 @@ CasaPay is a mobile rent payment and property management platform built for the 
 - Expo SDK 54
 - Supabase (PostgreSQL database and storage)
 - Clerk (phone number authentication and OTP)
-- Moolre (Mobile Money payments — MTN MoMo, Telecel Cash, AirtelTigo)
+- Paystack (Mobile Money payments — MTN MoMo, Telecel Cash, AirtelTigo)
 
 ## Project Structure
 - App.tsx — The entire app. All screens and navigation logic live here.

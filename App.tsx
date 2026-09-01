@@ -739,7 +739,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     return () => { cancelled = true; };
   }, [screen, tenantRoomId]);
 
-  // Keeps the tenant's "paid this month" badge live if a Moolre webhook
+  // Keeps the tenant's "paid this month" badge live if a Paystack webhook
   // flips the payment status while they're sitting on the dashboard.
   useEffect(() => {
     if (screen !== 'tenantDashboard' || !tenantRoomId) return;
@@ -758,8 +758,8 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     return () => { supabase.removeChannel(channel); };
   }, [screen, tenantRoomId]);
 
-  // Watches the in-flight Moolre payment so the checkout screen updates the
-  // moment the webhook confirms it, without the tenant navigating away.
+  // Watches the in-flight Paystack payment so the checkout screen updates
+  // the moment the webhook confirms it, without the tenant navigating away.
   useEffect(() => {
     if (screen !== 'payment' || !paymentId) return;
     const channel = supabase
@@ -771,7 +771,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         } else if (newStatus === 'failed') {
           setPaymentConfirmed(false);
           setPaymentSuccess(false);
-          setPaymentError('Moolre reported this payment failed. Please try again.');
+          setPaymentError('Paystack reported this payment failed. Please try again.');
         }
       })
       .subscribe();
@@ -1349,13 +1349,39 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     setSentRequestRoomIds(prev => new Set(prev).add(roomId));
   };
 
-  // Handles input for each OTP digit box and auto-advances to the next box
-  // Handles input for each OTP digit box and auto-advances to the next box
+  // Handles input for each OTP digit box and auto-advances to the next box.
+  // iOS/Android autofill drops the whole suggested code into whichever box
+  // is focused rather than distributing it — split it across the remaining
+  // boxes when that happens (a single keystroke never has length > 1).
   const handleOtpChange = (value: string, index: number) => {
+    const digits = value.replace(/[^0-9]/g, '');
+    if (digits.length > 1) {
+      const newOtp = [...otp];
+      let lastFilled = index;
+      for (let i = 0; i < digits.length && index + i < 6; i++) {
+        newOtp[index + i] = digits[i];
+        lastFilled = index + i;
+      }
+      setOtp(newOtp);
+      if (lastFilled >= 5) {
+        inputs.current[5]?.blur();
+      } else {
+        inputs.current[lastFilled + 1]?.focus();
+      }
+      return;
+    }
     const newOtp = [...otp];
-    newOtp[index] = value;
+    newOtp[index] = digits;
     setOtp(newOtp);
-    if (value && index < 5) inputs.current[index + 1]?.focus();
+    if (digits && index < 5) inputs.current[index + 1]?.focus();
+  };
+
+  // Backspace on an already-empty box moves focus to the previous box so
+  // the user can correct a mistake without tapping each box manually.
+  const handleOtpKeyPress = (key: string, index: number) => {
+    if (key === 'Backspace' && !otp[index] && index > 0) {
+      inputs.current[index - 1]?.focus();
+    }
   };
 
   // ==================== SPLASH SCREEN ====================
@@ -1431,7 +1457,18 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         <Text style={s.subtitle}>We sent a 6-digit code to{'\n'}+233 {phone}</Text>
         <View style={s.otpRow}>
           {otp.map((digit, index) => (
-            <TextInput key={index} ref={ref => { inputs.current[index] = ref; }} style={[s.otpBox, digit !== '' && s.otpBoxFilled]} value={digit} onChangeText={v => handleOtpChange(v, index)} keyboardType="number-pad" maxLength={1} textAlign="center" />
+            <TextInput
+              key={index}
+              ref={ref => { inputs.current[index] = ref; }}
+              style={[s.otpBox, digit !== '' && s.otpBoxFilled]}
+              value={digit}
+              onChangeText={v => handleOtpChange(v, index)}
+              onKeyPress={e => handleOtpKeyPress(e.nativeEvent.key, index)}
+              keyboardType="number-pad"
+              textContentType="oneTimeCode"
+              autoComplete={index === 0 ? 'sms-otp' : 'off'}
+              textAlign="center"
+            />
           ))}
         </View>
         {authError ? <Text style={s.errorText}>{authError}</Text> : null}
@@ -2498,8 +2535,8 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
             </View>
             <Text style={s.paymentNote}>
               {paymentConfirmed
-                ? 'Moolre has confirmed this payment. Your rent status is now up to date.'
-                : `Approve the prompt on your ${momoProvider} Mobile Money line to complete this payment. This screen will update automatically once Moolre confirms it.`}
+                ? 'Paystack has confirmed this payment. Your rent status is now up to date.'
+                : `Approve the prompt on your ${momoProvider} Mobile Money line to complete this payment. This screen will update automatically once Paystack confirms it.`}
             </Text>
             {!paymentConfirmed ? <ActivityIndicator color={COLORS.emerald} style={{ marginBottom: 16 }} /> : null}
             <TouchableOpacity style={s.confirmPayButton} onPress={() => setScreen('tenantDashboard')}>

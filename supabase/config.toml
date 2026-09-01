@@ -1,0 +1,10 @@
+project_id = "casapay"
+
+[functions.paystack-initiate-payment]
+verify_jwt = true
+
+[functions.paystack-webhook]
+verify_jwt = false
+
+[functions.send-rent-reminders]
+verify_jwt = false

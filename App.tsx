@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { StyleSheet, Text, View, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Image, Alert } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
 import { File } from 'expo-file-system';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
@@ -64,7 +65,7 @@ function Avatar({ label, colors, photoUrl }: { label: string; colors: [string, s
   );
 }
 
-type Screen = 'splash' | 'roleSelect' | 'signUp' | 'otp' | 'completeProfile' | 'editProfile' | 'landlordDashboard' | 'editLandlordProfile' | 'requests' | 'withdraw' | 'tenantDashboard' | 'browseRooms' | 'browsePropertyRooms' | 'payment' | 'addProperty' | 'propertyDetail' | 'kycUpload';
+type Screen = 'onboarding' | 'splash' | 'roleSelect' | 'signUp' | 'otp' | 'emailSignUp' | 'emailSignIn' | 'completeProfile' | 'editProfile' | 'landlordDashboard' | 'editLandlordProfile' | 'requests' | 'withdraw' | 'tenantDashboard' | 'browseRooms' | 'browsePropertyRooms' | 'payment' | 'addProperty' | 'propertyDetail' | 'kycUpload';
 type Role = 'landlord' | 'tenant' | null;
 
 const UNIT_TYPES = ['Single Room', 'Self-Contained', 'Studio', 'One Bedroom', 'Two Bedroom', 'Three Bedroom', 'Shop', 'Office'] as const;
@@ -208,43 +209,81 @@ function AppScreens() {
   const [kycSuccess, setKycSuccess] = useState(false);
 
   const pickImage = async () => {
-  const result = await ImagePicker.launchImageLibraryAsync({
-  mediaTypes: ImagePicker.MediaTypeOptions.Images,
-  allowsEditing: true,
-  quality: 0.8,
-  });
-if (!result.canceled && result.assets[0]) {
-setKycImage(result.assets[0].uri);
-}
-};
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      allowsEditing: true,
+      quality: 0.8,
+    });
+    if (!result.canceled && result.assets[0]) {
+      setKycImage(result.assets[0].uri);
+    }
+  };
 
-const submitKyc = async () => {
-if (!kycImage) return;
-setKycLoading(true);
-try {
-const response = await fetch(kycImage);
-const blob = await response.blob();
-const fileName = `kyc_${Date.now()}.jpg`;
-const { error } = await supabase.storage
-.from('kyc-documents')
-.upload(fileName, blob, { contentType: 'image/jpeg' });
-if (error) throw error;
-setKycSuccess(true);
-} catch (err) {
-Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your connection and try again.');
-} finally {
-  setKycLoading(false)}
-};
+  const pickProfileImage = async () => {
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.8,
+    });
+    if (!result.canceled && result.assets[0]) {
+      setProfileImage(result.assets[0].uri);
+    }
+  };
+
+  const submitKyc = async () => {
+    if (!kycImage) return;
+    setKycLoading(true);
+    try {
+      const response = await fetch(kycImage);
+      const blob = await response.blob();
+      const fileName = `kyc_${Date.now()}.jpg`;
+      const { error } = await supabase.storage
+        .from('kyc-documents')
+        .upload(fileName, blob, { contentType: 'image/jpeg' });
+      if (error) throw error;
+      setKycSuccess(true);
+    } catch (err) {
+      Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your connection and try again.');
+    } finally {
+      setKycLoading(false);
+    }
+  };
 
 
   const [screen, setScreen] = useState<Screen>('splash');
   const [role, setRole] = useState<Role>(null);
   const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [emailError, setEmailError] = useState('');
+  const [profileImage, setProfileImage] = useState<string | null>(null);
+  const [onboardingSlide, setOnboardingSlide] = useState(0);
   const [otp, setOtp] = useState(['', '', '', '', '', '']);
   const inputs = useRef<Array<TextInput | null>>([]);
 
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    const checkOnboarding = async () => {
+      const seen = await AsyncStorage.getItem('onboarding_seen');
+      if (!active) return;
+      setTimeout(() => {
+        if (seen) {
+          setScreen('roleSelect');
+        } else {
+          setScreen('onboarding');
+        }
+      }, 2500);
+    };
+
+    checkOnboarding();
+    return () => {
+      active = false;
+    };
+  }, []);
   const [pendingSignIn, setPendingSignIn] = useState(false);
   const [landlordId, setLandlordId] = useState<string | null>(null);
   const [landlordName, setLandlordName] = useState('');
@@ -1447,22 +1486,88 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     );
   }
 
+  // ==================== ONBOARDING SCREEN ====================
+  if (screen === 'onboarding') {
+    const slides = [
+      { icon: '💳', title: 'Pay rent with Mobile Money', desc: 'Use MTN MoMo, Telecel Cash or AirtelTigo to pay rent instantly from your phone.' },
+      { icon: '🏠', title: 'Find and request rooms near you', desc: 'Browse verified available rooms, see real prices and request a room directly in the app.' },
+      { icon: '📊', title: 'Landlords track everything', desc: 'Manage all your properties, approve tenants, track payments and send reminders from one dashboard.' },
+    ];
+    const current = slides[onboardingSlide];
+    const handleFinishOnboarding = async () => {
+      await AsyncStorage.setItem('onboarding_seen', 'true');
+      setScreen('roleSelect');
+    };
+
+    return (
+      <View style={s.container}>
+        <Text style={{ fontSize: 80, marginBottom: 32 }}>{current.icon}</Text>
+        <Text style={s.heading}>{current.title}</Text>
+        <Text style={s.subtitle}>{current.desc}</Text>
+
+        <View style={{ flexDirection: 'row', gap: 8, marginBottom: 40, marginTop: 32 }}>
+          {slides.map((_, i) => (
+            <View
+              key={i}
+              style={{
+                width: i === onboardingSlide ? 24 : 8,
+                height: 8,
+                borderRadius: 4,
+                backgroundColor: i === onboardingSlide ? '#1D9E75' : '#2A3E5A',
+              }}
+            />
+          ))}
+        </View>
+
+        {onboardingSlide < slides.length - 1 ? (
+          <TouchableOpacity style={s.button} onPress={() => setOnboardingSlide(onboardingSlide + 1)}>
+            <Text style={s.buttonText}>Next →</Text>
+          </TouchableOpacity>
+        ) : (
+          <TouchableOpacity style={s.button} onPress={handleFinishOnboarding}>
+            <Text style={s.buttonText}>Get Started 🚀</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    );
+  }
+
   // ==================== ROLE SELECTION SCREEN ====================
   if (screen === 'roleSelect') {
     return (
       <View style={s.container}>
         <Text style={s.heading}>Welcome to Casapay</Text>
         <Text style={s.subtitle}>How will you be using the app?</Text>
+
         <TouchableOpacity style={s.cardLandlord} onPress={() => { setRole('landlord'); if (!isSignedIn) setScreen('signUp'); }}>
           <Feather name="home" size={34} color={COLORS.emerald} style={s.cardIcon} />
           <Text style={s.cardTitle}>I'm a Landlord</Text>
           <Text style={s.cardDesc}>Manage properties and collect rent</Text>
         </TouchableOpacity>
+
+        <View style={{ flexDirection: 'row', gap: 12, width: '100%', marginBottom: 8 }}>
+          <TouchableOpacity style={[s.button, { flex: 1, backgroundColor: '#1D9E75' }]} onPress={() => { setRole('landlord'); setScreen('signUp'); }}>
+            <Text style={s.buttonText}>📱 Phone Login</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[s.button, { flex: 1, backgroundColor: '#BA7517' }]} onPress={() => { setRole('landlord'); setScreen('emailSignUp'); }}>
+            <Text style={s.buttonText}>✉️ Email Login</Text>
+          </TouchableOpacity>
+        </View>
+
         <TouchableOpacity style={s.cardTenant} onPress={() => { setRole('tenant'); if (!isSignedIn) setScreen('signUp'); }}>
           <Feather name="key" size={34} color={COLORS.violet} style={s.cardIcon} />
           <Text style={s.cardTitle}>I'm a Tenant</Text>
           <Text style={s.cardDesc}>Find rooms and pay rent easily</Text>
         </TouchableOpacity>
+
+        <View style={{ flexDirection: 'row', gap: 12, width: '100%', marginBottom: 8 }}>
+          <TouchableOpacity style={[s.button, { flex: 1, backgroundColor: '#1D9E75' }]} onPress={() => { setRole('tenant'); setScreen('signUp'); }}>
+            <Text style={s.buttonText}>📱 Phone Login</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[s.button, { flex: 1, backgroundColor: '#BA7517' }]} onPress={() => { setRole('tenant'); setScreen('emailSignUp'); }}>
+            <Text style={s.buttonText}>✉️ Email Login</Text>
+          </TouchableOpacity>
+        </View>
       </View>
     );
   }
@@ -1536,6 +1641,120 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     );
   }
 
+  if (screen === 'emailSignUp') {
+    const handleEmailSignUp = async () => {
+      setEmailError('');
+      if (!email || !password) {
+        setEmailError('Please enter your email and password.');
+        return;
+      }
+      if (password.length < 8) {
+        setEmailError('Password must be at least 8 characters.');
+        return;
+      }
+      if (!signUp) {
+        setEmailError('Email sign-up is not available right now.');
+        return;
+      }
+
+      try {
+        setAuthSubmitting(true);
+        await signUp.create({ emailAddress: email, password });
+        await signUp.prepareEmailAddressVerification({ strategy: 'email_code' });
+        setScreen(role === 'landlord' ? 'landlordDashboard' : 'tenantDashboard');
+      } catch (err: any) {
+        setEmailError(err.errors?.[0]?.message || 'Sign up failed. Please try again.');
+      } finally {
+        setAuthSubmitting(false);
+      }
+    };
+
+    return (
+      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('roleSelect')}>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
+        </TouchableOpacity>
+        <Text style={s.heading}>{role === 'landlord' ? '🏠 Landlord Sign Up' : '🔑 Tenant Sign Up'}</Text>
+        <Text style={s.subtitle}>Create your account with email</Text>
+
+        <View style={s.inputContainer}>
+          <Text style={s.inputLabel}>Email Address</Text>
+          <TextInput style={s.input} placeholder="your@email.com" placeholderTextColor={COLORS.textMuted} keyboardType="email-address" autoCapitalize="none" value={email} onChangeText={setEmail} />
+        </View>
+
+        <View style={s.inputContainer}>
+          <Text style={s.inputLabel}>Password</Text>
+          <TextInput style={s.input} placeholder="Minimum 8 characters" placeholderTextColor={COLORS.textMuted} secureTextEntry value={password} onChangeText={setPassword} />
+        </View>
+
+        {emailError ? <Text style={{ color: '#E74C3C', fontSize: 13, marginBottom: 12, textAlign: 'center' }}>{emailError}</Text> : null}
+
+        <TouchableOpacity style={[s.button, authSubmitting && s.buttonDisabled]} disabled={authSubmitting} onPress={handleEmailSignUp}>
+          {authSubmitting ? <ActivityIndicator color="#fff" /> : <Text style={s.buttonText}>Create Account →</Text>}
+        </TouchableOpacity>
+
+        <TouchableOpacity onPress={() => setScreen('emailSignIn')}>
+          <Text style={{ color: '#1D9E75', fontSize: 14, textAlign: 'center', marginTop: 8 }}>Already have an account? Sign in</Text>
+        </TouchableOpacity>
+      </KeyboardAvoidingView>
+    );
+  }
+
+  if (screen === 'emailSignIn') {
+    const handleEmailSignIn = async () => {
+      setEmailError('');
+      if (!email || !password) {
+        setEmailError('Please enter your email and password.');
+        return;
+      }
+      if (!signIn || !setActive) {
+        setEmailError('Email sign-in is not available right now.');
+        return;
+      }
+
+      try {
+        setAuthSubmitting(true);
+        const result = await signIn.create({ identifier: email, password });
+        await setActive({ session: result.createdSessionId });
+        setScreen(role === 'landlord' ? 'landlordDashboard' : 'tenantDashboard');
+      } catch (err: any) {
+        setEmailError(err.errors?.[0]?.message || 'Sign in failed. Check your email and password.');
+      } finally {
+        setAuthSubmitting(false);
+      }
+    };
+
+    return (
+      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('emailSignUp')}>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
+        </TouchableOpacity>
+        <Text style={s.heading}>Welcome back</Text>
+        <Text style={s.subtitle}>Sign in to your CasaPay account</Text>
+
+        <View style={s.inputContainer}>
+          <Text style={s.inputLabel}>Email Address</Text>
+          <TextInput style={s.input} placeholder="your@email.com" placeholderTextColor={COLORS.textMuted} keyboardType="email-address" autoCapitalize="none" value={email} onChangeText={setEmail} />
+        </View>
+
+        <View style={s.inputContainer}>
+          <Text style={s.inputLabel}>Password</Text>
+          <TextInput style={s.input} placeholder="Your password" placeholderTextColor={COLORS.textMuted} secureTextEntry value={password} onChangeText={setPassword} />
+        </View>
+
+        {emailError ? <Text style={{ color: '#E74C3C', fontSize: 13, marginBottom: 12, textAlign: 'center' }}>{emailError}</Text> : null}
+
+        <TouchableOpacity style={[s.button, authSubmitting && s.buttonDisabled]} disabled={authSubmitting} onPress={handleEmailSignIn}>
+          {authSubmitting ? <ActivityIndicator color="#fff" /> : <Text style={s.buttonText}>Sign In →</Text>}
+        </TouchableOpacity>
+
+        <TouchableOpacity onPress={() => setScreen('emailSignUp')}>
+          <Text style={{ color: '#1D9E75', fontSize: 14, textAlign: 'center', marginTop: 8 }}>Don't have an account? Sign up</Text>
+        </TouchableOpacity>
+      </KeyboardAvoidingView>
+    );
+  }
+
   if (screen === 'completeProfile') {
     return (
       <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
@@ -1571,6 +1790,11 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   }
 
   if (screen === 'editProfile') {
+    const handleLogout = async () => {
+      await signOut();
+      setScreen('roleSelect');
+    };
+
     return (
       <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <TouchableOpacity style={s.back} onPress={() => setScreen('tenantDashboard')}>
@@ -1578,6 +1802,18 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         </TouchableOpacity>
         <ScrollView style={{ flex: 1, width: '100%' }} contentContainerStyle={{ alignItems: 'center', paddingTop: 60, paddingBottom: 24 }}>
           <Text style={s.heading}>Edit Profile</Text>
+
+          <TouchableOpacity onPress={pickProfileImage} style={{ alignSelf: 'center', marginBottom: 24 }}>
+            {profileImage ? (
+              <Image source={{ uri: profileImage }} style={{ width: 90, height: 90, borderRadius: 45, borderWidth: 3, borderColor: '#1D9E75' }} />
+            ) : (
+              <View style={{ width: 90, height: 90, borderRadius: 45, backgroundColor: '#1D9E75', alignItems: 'center', justifyContent: 'center', borderWidth: 3, borderColor: '#25C492' }}>
+                <Text style={{ color: '#fff', fontSize: 32, fontWeight: 'bold' }}>{tenantName?.[0]?.toUpperCase() || '?'}</Text>
+              </View>
+            )}
+            <Text style={{ color: '#1D9E75', fontSize: 13, marginTop: 8, textAlign: 'center' }}>Tap to change photo</Text>
+          </TouchableOpacity>
+
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Full Name</Text>
             <TextInput style={s.input} placeholder="e.g. Ama Serwaa" placeholderTextColor={COLORS.textMuted} value={newTenantName} onChangeText={setNewTenantName} autoCorrect={false} />
@@ -1600,6 +1836,10 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
             onPress={handleUpdateProfile}
           >
             <Text style={s.buttonText}>{editProfileSaving ? 'Saving…' : 'Save Changes'}</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity onPress={handleLogout} style={{ margin: 24, padding: 16, borderRadius: 14, borderWidth: 1.5, borderColor: '#E74C3C', alignItems: 'center' }}>
+            <Text style={{ color: '#E74C3C', fontWeight: '700', fontSize: 15 }}>Log Out</Text>
           </TouchableOpacity>
         </ScrollView>
       </KeyboardAvoidingView>

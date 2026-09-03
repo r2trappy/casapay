@@ -1,6 +1,10 @@
 import { useState, useRef, useEffect } from 'react';
 import { StyleSheet, Text, View, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Image, Alert } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
+import { File } from 'expo-file-system';
+import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
+import { decode as decodeBase64 } from 'base64-arraybuffer';
+import { WebView } from 'react-native-webview';
 import { ClerkProvider, useAuth, useUser } from '@clerk/expo';
 import { registerForPushNotifications, scheduleRentReminders } from './notifications';
 import { useSignIn, useSignUp } from '@clerk/expo/legacy';
@@ -22,7 +26,7 @@ const COLORS = {
   border: 'rgba(255,255,255,0.08)',
   text: '#F5F7FA',
   textSecondary: '#9AA7BD',
-  textMuted: '#5E7290',
+  textMuted: '#8799AF',
   emerald: '#34D399',
   emeraldDeep: '#0F9B72',
   violet: '#A78BFA',
@@ -49,8 +53,9 @@ const CARD_SHADOW = {
 };
 
 function Avatar({ label, colors, photoUrl }: { label: string; colors: [string, string]; photoUrl?: string | null }) {
-  if (photoUrl) {
-    return <Image source={{ uri: photoUrl }} style={s.avatar} />;
+  const [failed, setFailed] = useState(false);
+  if (photoUrl && !failed) {
+    return <Image source={{ uri: photoUrl }} style={s.avatar} onError={() => setFailed(true)} />;
   }
   return (
     <LinearGradient colors={colors} start={{ x: 0, y: 0 }} end={{ x: 0.6, y: 1 }} style={s.avatar}>
@@ -59,7 +64,7 @@ function Avatar({ label, colors, photoUrl }: { label: string; colors: [string, s
   );
 }
 
-type Screen = 'splash' | 'roleSelect' | 'signUp' | 'otp' | 'completeProfile' | 'editProfile' | 'landlordDashboard' | 'editLandlordProfile' | 'requests' | 'withdraw' | 'tenantDashboard' | 'browseRooms' | 'payment' | 'addProperty' | 'propertyDetail' | 'kycUpload';
+type Screen = 'splash' | 'roleSelect' | 'signUp' | 'otp' | 'completeProfile' | 'editProfile' | 'landlordDashboard' | 'editLandlordProfile' | 'requests' | 'withdraw' | 'tenantDashboard' | 'browseRooms' | 'browsePropertyRooms' | 'payment' | 'addProperty' | 'propertyDetail' | 'kycUpload';
 type Role = 'landlord' | 'tenant' | null;
 
 const UNIT_TYPES = ['Single Room', 'Self-Contained', 'Studio', 'One Bedroom', 'Two Bedroom', 'Three Bedroom', 'Shop', 'Office'] as const;
@@ -73,7 +78,7 @@ type Room = {
   is_occupied: boolean;
   unit_type: string | null;
 };
-type TenantRoom = Room & { properties: { name: string; location: string; photo_url: string | null } | null };
+type TenantRoom = Room & { properties: { name: string; location: string; photo_url: string | null; created_at: string } | null };
 type RoomRequest = {
   id: number | string;
   room_id: number | string;
@@ -131,6 +136,43 @@ function paidMonthsAtOrAboveRent(payments: Payment[], rentAmount: number): Set<s
   const result = new Set<string>();
   sums.forEach((amt, month) => { if (amt >= rentAmount) result.add(month); });
   return result;
+}
+
+type BrowseProperty = {
+  propertyId: number | string;
+  name: string;
+  location: string;
+  photo_url: string | null;
+  created_at: string;
+  availableCount: number;
+  totalCount: number;
+};
+
+// Groups the flat tenant-facing rooms list (each row carries its own
+// embedded property) into one card per property, for the browse-by-property
+// flow — no separate properties query needed since every room already
+// carries its property's fields.
+function groupRoomsByProperty(rooms: TenantRoom[]): BrowseProperty[] {
+  const byProperty = new Map<number | string, BrowseProperty>();
+  for (const r of rooms) {
+    if (!r.properties) continue;
+    let entry = byProperty.get(r.property_id);
+    if (!entry) {
+      entry = {
+        propertyId: r.property_id,
+        name: r.properties.name,
+        location: r.properties.location,
+        photo_url: r.properties.photo_url,
+        created_at: r.properties.created_at,
+        availableCount: 0,
+        totalCount: 0,
+      };
+      byProperty.set(r.property_id, entry);
+    }
+    entry.totalCount++;
+    if (!r.is_occupied) entry.availableCount++;
+  }
+  return Array.from(byProperty.values());
 }
 
 export default function App() {
@@ -262,6 +304,10 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
 
   const [tenantRooms, setTenantRooms] = useState<TenantRoom[]>([]);
   const [tenantLoading, setTenantLoading] = useState(true);
+  const [propertySearchQuery, setPropertySearchQuery] = useState('');
+  const [selectedBrowsePropertyId, setSelectedBrowsePropertyId] = useState<number | string | null>(null);
+  const [brokenImageIds, setBrokenImageIds] = useState<Set<number | string>>(new Set());
+  const markImageBroken = (id: number | string) => setBrokenImageIds(prev => (prev.has(id) ? prev : new Set(prev).add(id)));
 
   const [newPropertyName, setNewPropertyName] = useState('');
   const [newPropertyLocation, setNewPropertyLocation] = useState('');
@@ -296,7 +342,6 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   const [requestError, setRequestError] = useState('');
   const [requestErrorRoomId, setRequestErrorRoomId] = useState<string | number | null>(null);
   const [sentRequestRoomIds, setSentRequestRoomIds] = useState<Set<string | number>>(new Set());
-  const [expandedUnitIds, setExpandedUnitIds] = useState<Set<string | number>>(new Set());
 
   const [logPaymentRoomId, setLogPaymentRoomId] = useState<string | number | null>(null);
   const [logPaymentAmount, setLogPaymentAmount] = useState('');
@@ -664,11 +709,11 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   }, [screen, landlordId, landlordRooms]);
 
   useEffect(() => {
-    if (screen !== 'browseRooms') return;
+    if (screen !== 'browseRooms' && screen !== 'browsePropertyRooms' && screen !== 'tenantDashboard') return;
     let cancelled = false;
     setTenantLoading(true);
     (async () => {
-      const { data, error } = await supabase.from('rooms').select('*, properties(name, location, photo_url)');
+      const { data, error } = await supabase.from('rooms').select('*, properties(name, location, photo_url, created_at)');
       if (cancelled) return;
       if (error) console.error(error);
       setTenantRooms((data as unknown as TenantRoom[]) ?? []);
@@ -795,6 +840,14 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
 
   // Launches the picker, uploads the chosen image to Supabase Storage, and
   // returns its public URL. Callers own their own preview/error/loading state.
+  //
+  // Two real bugs fixed here: (1) fetch(uri).then(r => r.blob()) silently
+  // uploads 0-byte files on React Native — Supabase's upload() doesn't error,
+  // it just writes nothing, so images "succeed" but never render. Reading the
+  // file as base64 and decoding to a real ArrayBuffer avoids that. (2) iOS's
+  // picker often returns HEIC photos, which don't render in <Image> on
+  // Android or web — manipulateAsync re-encodes everything to a real JPEG
+  // regardless of source format.
   const pickAndUploadPhoto = async (): Promise<string | null> => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
@@ -803,15 +856,14 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.7 });
     if (result.canceled) return null;
 
-    const uri = result.assets[0].uri;
-    const response = await fetch(uri);
-    const blob = await response.blob();
-    const mimeToExt: Record<string, string> = { 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/jpeg': 'jpg' };
-    const fileExt = mimeToExt[blob.type] ?? 'jpg';
-    const fileName = `${Date.now()}.${fileExt}`;
+    const manipulated = await manipulateAsync(result.assets[0].uri, [], { compress: 0.7, format: SaveFormat.JPEG });
+    const base64 = await new File(manipulated.uri).base64();
+    const arrayBuffer = decodeBase64(base64);
+
+    const fileName = `${Date.now()}.jpg`;
     const { error: uploadError } = await supabase.storage
       .from('property-photos')
-      .upload(fileName, blob, { contentType: blob.type || 'image/jpeg' });
+      .upload(fileName, arrayBuffer, { contentType: 'image/jpeg' });
     if (uploadError) throw uploadError;
     const { data: urlData } = supabase.storage.from('property-photos').getPublicUrl(fileName);
     return urlData.publicUrl;
@@ -1647,8 +1699,8 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
             }).length;
             return (
               <TouchableOpacity key={p.id} style={s.propertyCard} onPress={() => openPropertyDetail(p)}>
-                {p.photo_url ? (
-                  <Image source={{ uri: p.photo_url }} style={s.propertyThumb} />
+                {p.photo_url && !brokenImageIds.has(p.id) ? (
+                  <Image source={{ uri: p.photo_url }} style={s.propertyThumb} onError={() => markImageBroken(p.id)} />
                 ) : (
                   <LinearGradient colors={[COLORS.surface3, COLORS.surface2]} start={{ x: 0, y: 0 }} end={{ x: 0.7, y: 1 }} style={s.propertyThumbPlaceholder}>
                     <Feather name="home" size={22} color="rgba(245,247,250,0.85)" />
@@ -2333,6 +2385,38 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
             </TouchableOpacity>
           </View>
         )}
+        <Text style={s.sectionTitle}>Properties Near You</Text>
+        <Text style={[s.propertyLocation, { paddingHorizontal: 16, marginTop: -8, marginBottom: 12 }]}>Based on your area</Text>
+        {tenantLoading ? (
+          <ActivityIndicator color={COLORS.violet} style={{ marginBottom: 12 }} />
+        ) : (
+          groupRoomsByProperty(tenantRooms)
+            .sort((a, b) => b.created_at.localeCompare(a.created_at))
+            .slice(0, 5)
+            .map(p => (
+              <TouchableOpacity
+                key={p.propertyId}
+                style={s.propertyCard}
+                onPress={() => { setSelectedBrowsePropertyId(p.propertyId); setScreen('browsePropertyRooms'); }}
+              >
+                {p.photo_url && !brokenImageIds.has(p.propertyId) ? (
+                  <Image source={{ uri: p.photo_url }} style={s.propertyThumb} onError={() => markImageBroken(p.propertyId)} />
+                ) : (
+                  <LinearGradient colors={[COLORS.surface3, COLORS.surface2]} start={{ x: 0, y: 0 }} end={{ x: 0.7, y: 1 }} style={s.propertyThumbPlaceholder}>
+                    <Feather name="home" size={22} color="rgba(245,247,250,0.85)" />
+                  </LinearGradient>
+                )}
+                <View style={s.propertyInfo}>
+                  <Text style={s.propertyName}>{p.name}</Text>
+                  <View style={s.iconRow}>
+                    <Feather name="map-pin" size={11} color={COLORS.textMuted} />
+                    <Text style={s.propertyLocation}>{p.location}</Text>
+                  </View>
+                  <Text style={s.roomUnitNumber}>{p.availableCount} of {p.totalCount} rooms available</Text>
+                </View>
+              </TouchableOpacity>
+            ))
+        )}
         {tenantRoomInfo && tenantPaymentHistory.length > 0 ? (
           <>
             <Text style={s.sectionTitle}>Payment History</Text>
@@ -2373,73 +2457,119 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   }
 
   if (screen === 'browseRooms') {
+    const query = propertySearchQuery.trim().toLowerCase();
+    const properties = groupRoomsByProperty(tenantRooms).filter(p =>
+      !query || p.name.toLowerCase().includes(query) || p.location.toLowerCase().includes(query)
+    );
     return (
       <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <TouchableOpacity style={s.back} onPress={() => setScreen('tenantDashboard')}>
           <Feather name="chevron-left" size={18} color={COLORS.text} />
         </TouchableOpacity>
         <ScrollView style={{ flex: 1, width: '100%', backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: 60, paddingBottom: 24 }}>
-          <Text style={[s.heading, { alignSelf: 'center' }]}>Available Units</Text>
+          <Text style={[s.heading, { alignSelf: 'center' }]}>Available Properties</Text>
+          <View style={s.searchBarWrap}>
+            <Feather name="search" size={16} color={COLORS.textMuted} />
+            <TextInput
+              style={s.searchInput}
+              placeholder="Search by property name or location"
+              placeholderTextColor={COLORS.textMuted}
+              value={propertySearchQuery}
+              onChangeText={setPropertySearchQuery}
+              autoCorrect={false}
+            />
+          </View>
           {tenantLoading ? (
             <ActivityIndicator color={COLORS.violet} style={{ marginTop: 20 }} />
+          ) : properties.length === 0 ? (
+            <Text style={[s.propertyLocation, { paddingHorizontal: 16 }]}>No properties match your search.</Text>
           ) : (
-            tenantRooms.map(r => (
-              <View key={r.id} style={s.roomCard}>
-                {r.properties?.photo_url ? (
-                  <Image source={{ uri: r.properties.photo_url }} style={s.roomThumb} />
-                ) : null}
-                <View style={s.roomInfo}>
-                  <TouchableOpacity
-                    style={s.roomHeader}
-                    onPress={() => setExpandedUnitIds(prev => {
-                      const next = new Set(prev);
-                      if (next.has(r.id)) next.delete(r.id); else next.add(r.id);
-                      return next;
-                    })}
-                  >
-                    <Text style={s.roomName}>{r.unit_type ?? 'Unit'}</Text>
-                    <Text style={[s.roomBadge, r.is_occupied && s.roomBadgeTaken]}>
-                      {r.is_occupied ? 'Taken' : 'Available'}
-                    </Text>
-                  </TouchableOpacity>
-                  {expandedUnitIds.has(r.id) ? (
-                    <Text style={s.roomUnitNumber}>Unit {r.room_number} · tap to hide</Text>
-                  ) : (
-                    <Text style={s.roomUnitNumber}>Tap for unit number</Text>
-                  )}
-                  <View style={s.iconRow}>
-                    <Feather name="home" size={11} color={COLORS.textMuted} />
-                    <Text style={s.roomProperty}>{r.properties?.name ?? 'Unknown property'}</Text>
-                  </View>
+            properties.map(p => (
+              <TouchableOpacity
+                key={p.propertyId}
+                style={s.propertyCard}
+                onPress={() => { setSelectedBrowsePropertyId(p.propertyId); setScreen('browsePropertyRooms'); }}
+              >
+                {p.photo_url && !brokenImageIds.has(p.propertyId) ? (
+                  <Image source={{ uri: p.photo_url }} style={s.propertyThumb} onError={() => markImageBroken(p.propertyId)} />
+                ) : (
+                  <LinearGradient colors={[COLORS.surface3, COLORS.surface2]} start={{ x: 0, y: 0 }} end={{ x: 0.7, y: 1 }} style={s.propertyThumbPlaceholder}>
+                    <Feather name="home" size={22} color="rgba(245,247,250,0.85)" />
+                  </LinearGradient>
+                )}
+                <View style={s.propertyInfo}>
+                  <Text style={s.propertyName}>{p.name}</Text>
                   <View style={s.iconRow}>
                     <Feather name="map-pin" size={11} color={COLORS.textMuted} />
-                    <Text style={s.roomLocation}>{r.properties?.location ?? ''}</Text>
+                    <Text style={s.propertyLocation}>{p.location}</Text>
                   </View>
-                  <Text style={s.roomPrice}>GH₵ {r.rent_amount}<Text style={s.roomPer}>/month</Text></Text>
-
-                  {!r.is_occupied && !tenantRoomId ? (
-                    sentRequestRoomIds.has(r.id) ? (
-                      <View style={s.iconRow}>
-                        <Feather name="check" size={13} color={COLORS.emerald} />
-                        <Text style={s.requestSentText}>Request Sent</Text>
-                      </View>
-                    ) : (
-                      <>
-                        <TouchableOpacity
-                          style={s.requestButton}
-                          onPress={() => handleSendRequest(r.id)}
-                          disabled={requestSubmitting}
-                        >
-                          <Text style={s.requestButtonText}>{requestSubmitting ? 'Sending…' : 'Request to Rent'}</Text>
-                        </TouchableOpacity>
-                        {requestError && requestErrorRoomId === r.id ? <Text style={s.errorText}>{requestError}</Text> : null}
-                      </>
-                    )
-                  ) : null}
+                  <Text style={s.roomUnitNumber}>{p.availableCount} of {p.totalCount} rooms available</Text>
                 </View>
-              </View>
+              </TouchableOpacity>
             ))
           )}
+        </ScrollView>
+      </KeyboardAvoidingView>
+    );
+  }
+
+  if (screen === 'browsePropertyRooms') {
+    const propertyRoomsList = tenantRooms.filter(r => r.property_id === selectedBrowsePropertyId);
+    const property = propertyRoomsList[0]?.properties ?? null;
+    const mapUrl = property?.location
+      ? `https://maps.google.com/maps?q=${encodeURIComponent(property.location)}&z=15&output=embed`
+      : null;
+    return (
+      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('browseRooms')}>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
+        </TouchableOpacity>
+        <ScrollView style={{ flex: 1, width: '100%', backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: 60, paddingBottom: 24 }}>
+          <Text style={[s.heading, { alignSelf: 'center' }]}>{property?.name ?? 'Property'}</Text>
+          {property ? (
+            <View style={[s.iconRow, { alignSelf: 'center', marginBottom: 16 }]}>
+              <Feather name="map-pin" size={12} color={COLORS.textMuted} />
+              <Text style={s.propertyLocation}>{property.location}</Text>
+            </View>
+          ) : null}
+          {mapUrl ? (
+            <View style={s.mapCard}>
+              <WebView source={{ uri: mapUrl }} style={s.mapWebview} />
+            </View>
+          ) : null}
+          {propertyRoomsList.map(r => (
+            <View key={r.id} style={s.roomCard}>
+              <View style={s.roomInfo}>
+                <View style={s.roomHeader}>
+                  <Text style={s.roomName}>{r.unit_type ?? 'Unit'} {r.room_number}</Text>
+                  <Text style={[s.roomBadge, r.is_occupied && s.roomBadgeTaken]}>
+                    {r.is_occupied ? 'Taken' : 'Available'}
+                  </Text>
+                </View>
+                <Text style={s.roomPrice}>GH₵ {r.rent_amount}<Text style={s.roomPer}>/month</Text></Text>
+
+                {!r.is_occupied && !tenantRoomId ? (
+                  sentRequestRoomIds.has(r.id) ? (
+                    <View style={s.iconRow}>
+                      <Feather name="check" size={13} color={COLORS.emerald} />
+                      <Text style={s.requestSentText}>Request Sent</Text>
+                    </View>
+                  ) : (
+                    <>
+                      <TouchableOpacity
+                        style={s.requestButton}
+                        onPress={() => handleSendRequest(r.id)}
+                        disabled={requestSubmitting}
+                      >
+                        <Text style={s.requestButtonText}>{requestSubmitting ? 'Sending…' : 'Request to Rent'}</Text>
+                      </TouchableOpacity>
+                      {requestError && requestErrorRoomId === r.id ? <Text style={s.errorText}>{requestError}</Text> : null}
+                    </>
+                  )
+                ) : null}
+              </View>
+            </View>
+          ))}
         </ScrollView>
       </KeyboardAvoidingView>
     );
@@ -2686,6 +2816,10 @@ const s = StyleSheet.create({
   statNumber: { color: COLORS.text, fontSize: 19, fontFamily: FONT_DISPLAY },
   statLabel: { color: COLORS.textMuted, fontSize: 11, fontFamily: FONT_BODY },
   sectionTitle: { color: COLORS.text, fontSize: 16, fontFamily: FONT_DISPLAY, paddingHorizontal: 24, marginBottom: 12 },
+  searchBarWrap: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: COLORS.surface, marginHorizontal: 16, marginBottom: 16, borderRadius: 14, paddingHorizontal: 14, borderWidth: 1, borderColor: COLORS.border },
+  searchInput: { flex: 1, paddingVertical: 14, color: COLORS.text, fontSize: 15, fontFamily: FONT_BODY },
+  mapCard: { marginHorizontal: 16, marginBottom: 16, borderRadius: 18, overflow: 'hidden', borderWidth: 1, borderColor: COLORS.border, height: 180 },
+  mapWebview: { flex: 1 },
   propertyCard: { flexDirection: 'row', alignItems: 'flex-start', backgroundColor: COLORS.surface, marginHorizontal: 16, marginBottom: 12, borderRadius: 20, borderWidth: 1, borderColor: COLORS.border, padding: 14, ...CARD_SHADOW },
   propertyThumb: { width: 56, height: 56, borderRadius: 14, marginRight: 12, backgroundColor: COLORS.surface2 },
   propertyThumbPlaceholder: { width: 56, height: 56, borderRadius: 14, marginRight: 12, backgroundColor: COLORS.surface2, alignItems: 'center', justifyContent: 'center' },

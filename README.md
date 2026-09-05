@@ -8,7 +8,6 @@ CasaPay is a mobile app for rent collection and property management in Ghana. It
 - Mobile Money / rent payment flow
 - Clerk phone and email authentication
 - Supabase-based persistence and storage
-- Light and dark theme support
 
 ## Tech Stack
 - Expo SDK 54
@@ -25,7 +24,7 @@ CasaPay is a mobile app for rent collection and property management in Ghana. It
    ```
 2. Install dependencies
    ```bash
-   npm install
+   npm install --legacy-peer-deps
    ```
 3. Create a `.env` file in the project root and add your keys:
    ```env

@@ -1,17 +1,71 @@
 import { useState, useRef, useEffect } from 'react';
-import { StyleSheet, Text, View, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Image, Alert, Animated } from 'react-native';
+import { StyleSheet, Text, View, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Image, Alert } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
+import { File } from 'expo-file-system';
+import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
+import { decode as decodeBase64 } from 'base64-arraybuffer';
+import { WebView } from 'react-native-webview';
 import { ClerkProvider, useAuth, useUser } from '@clerk/expo';
 import { registerForPushNotifications, scheduleRentReminders } from './notifications';
 import { useSignIn, useSignUp } from '@clerk/expo/legacy';
 // Stores Clerk authentication tokens securely on the device
 import { tokenCache } from '@clerk/expo/token-cache';
-import { supabase } from './supabase';  
+import { Feather } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
+import { useFonts, Outfit_500Medium, Outfit_600SemiBold, Outfit_700Bold } from '@expo-google-fonts/outfit';
+import { Manrope_400Regular, Manrope_500Medium, Manrope_600SemiBold, Manrope_700Bold } from '@expo-google-fonts/manrope';
+import { supabase } from './supabase';
 
 const CLERK_PUBLISHABLE_KEY = process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY!;
 
-type Screen = 'onboarding' | 'splash' | 'roleSelect' | 'loginChoice' | 'signUp' | 'otp' | 'emailSignUp' | 'emailSignIn' | 'completeProfile' | 'editProfile' | 'landlordDashboard' | 'tenantDashboard' | 'payment' | 'addProperty' | 'propertyDetail' |'kycUpload';
+const COLORS = {
+  bg: '#0B1220',
+  surface: '#16233A',
+  surface2: '#1C2E4A',
+  surface3: '#22374F',
+  border: 'rgba(255,255,255,0.08)',
+  text: '#F5F7FA',
+  textSecondary: '#9AA7BD',
+  textMuted: '#8799AF',
+  emerald: '#34D399',
+  emeraldDeep: '#0F9B72',
+  violet: '#A78BFA',
+  violetDeep: '#6D4FC2',
+  amber: '#F2B84B',
+  red: '#EF5A5A',
+};
+
+const FONT_DISPLAY_MEDIUM = 'Outfit_500Medium';
+const FONT_DISPLAY = 'Outfit_600SemiBold';
+const FONT_DISPLAY_BOLD = 'Outfit_700Bold';
+const FONT_BODY = 'Manrope_500Medium';
+const FONT_BODY_REGULAR = 'Manrope_400Regular';
+const FONT_BODY_BOLD = 'Manrope_700Bold';
+
+const PLATFORM_FEE_PERCENT = 0.02;
+
+const CARD_SHADOW = {
+  shadowColor: '#000000',
+  shadowOffset: { width: 0, height: 10 },
+  shadowOpacity: 0.35,
+  shadowRadius: 20,
+  elevation: 6,
+};
+
+function Avatar({ label, colors, photoUrl }: { label: string; colors: [string, string]; photoUrl?: string | null }) {
+  const [failed, setFailed] = useState(false);
+  if (photoUrl && !failed) {
+    return <Image source={{ uri: photoUrl }} style={s.avatar} onError={() => setFailed(true)} />;
+  }
+  return (
+    <LinearGradient colors={colors} start={{ x: 0, y: 0 }} end={{ x: 0.6, y: 1 }} style={s.avatar}>
+      <Text style={s.avatarText}>{label.charAt(0).toUpperCase()}</Text>
+    </LinearGradient>
+  );
+}
+
+type Screen = 'splash' | 'onboarding' | 'roleSelect' | 'loginChoice' | 'signUp' | 'otp' | 'emailSignUp' | 'emailSignIn' | 'emailVerify' | 'completeProfile' | 'editProfile' | 'landlordDashboard' | 'editLandlordProfile' | 'requests' | 'withdraw' | 'tenantDashboard' | 'browseRooms' | 'browsePropertyRooms' | 'payment' | 'addProperty' | 'propertyDetail' | 'kycUpload';
 type Role = 'landlord' | 'tenant' | null;
 
 const UNIT_TYPES = ['Single Room', 'Self-Contained', 'Studio', 'One Bedroom', 'Two Bedroom', 'Three Bedroom', 'Shop', 'Office'] as const;
@@ -25,7 +79,7 @@ type Room = {
   is_occupied: boolean;
   unit_type: string | null;
 };
-type TenantRoom = Room & { properties: { name: string; location: string; photo_url: string | null } | null };
+type TenantRoom = Room & { properties: { name: string; location: string; photo_url: string | null; created_at: string } | null };
 type RoomRequest = {
   id: number | string;
   room_id: number | string;
@@ -36,15 +90,107 @@ type RoomRequest = {
   created_at: string;
   tenants: { full_name: string | null; phone: string | null; age: number | null; occupation: string | null } | null;
 };
-type Payment = { id: number | string; room_id: number | string; tenant_id: number | string | null; amount: number; method: string; status: string; paid_for_month: string; paid_at: string | null; note: string | null };
-type Tenant = { id: number | string; clerk_user_id: string; full_name: string | null; phone: string | null; room_id: number | string | null; age: number | null; occupation: string | null };
+type Payment = { id: number | string; room_id: number | string; tenant_id: number | string | null; amount: number; method: string; status: string; paid_for_month: string; paid_at: string | null; note: string | null; provider_transaction_id?: string | null };
+type Tenant = { id: number | string; clerk_user_id: string; full_name: string | null; phone: string | null; room_id: number | string | null; age: number | null; occupation: string | null; created_at?: string; room_assigned_at?: string | null };
+type Withdrawal = { id: string; landlord_id: string; amount: number; momo_number: string; status: string; requested_at: string; paid_at: string | null };
 
 const getCurrentMonthStart = () => {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
 };
 
+const HISTORY_MONTHS_LOOKBACK = 6;
+
+// Last n calendar months as 'YYYY-MM-01' strings, most recent first — same
+// convention paid_for_month is stored/queried with everywhere else.
+const getMonthsBack = (n: number): string[] => {
+  const out: string[] = [];
+  const now = new Date();
+  for (let i = 0; i < n; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    out.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`);
+  }
+  return out;
+};
+
+// Counts consecutive unpaid months working backward from the current month,
+// stopping at the first paid month or once we reach a month before the
+// tenant was assigned their room (rent can't be "overdue" for months before
+// they had a room, regardless of how old their account is).
+const computeOverdueMonths = (paidMonths: Set<string>, dueSince: string | null | undefined): number => {
+  if (!dueSince) return 0;
+  const dueSinceMonth = `${new Date(dueSince).getFullYear()}-${String(new Date(dueSince).getMonth() + 1).padStart(2, '0')}-01`;
+  let overdue = 0;
+  for (const month of getMonthsBack(HISTORY_MONTHS_LOOKBACK)) {
+    if (month < dueSinceMonth) break;
+    if (paidMonths.has(month)) break;
+    overdue++;
+  }
+  return overdue;
+};
+
+// A month only counts as "paid" once the sum of paid amounts for it reaches
+// the rent — a single partial payment shouldn't mark the whole month clear.
+function paidMonthsAtOrAboveRent(payments: Payment[], rentAmount: number): Set<string> {
+  const sums = new Map<string, number>();
+  for (const p of payments) sums.set(p.paid_for_month, (sums.get(p.paid_for_month) ?? 0) + p.amount);
+  const result = new Set<string>();
+  sums.forEach((amt, month) => { if (amt >= rentAmount) result.add(month); });
+  return result;
+}
+
+type BrowseProperty = {
+  propertyId: number | string;
+  name: string;
+  location: string;
+  photo_url: string | null;
+  created_at: string;
+  availableCount: number;
+  totalCount: number;
+};
+
+// Groups the flat tenant-facing rooms list (each row carries its own
+// embedded property) into one card per property, for the browse-by-property
+// flow — no separate properties query needed since every room already
+// carries its property's fields.
+function groupRoomsByProperty(rooms: TenantRoom[]): BrowseProperty[] {
+  const byProperty = new Map<number | string, BrowseProperty>();
+  for (const r of rooms) {
+    if (!r.properties) continue;
+    let entry = byProperty.get(r.property_id);
+    if (!entry) {
+      entry = {
+        propertyId: r.property_id,
+        name: r.properties.name,
+        location: r.properties.location,
+        photo_url: r.properties.photo_url,
+        created_at: r.properties.created_at,
+        availableCount: 0,
+        totalCount: 0,
+      };
+      byProperty.set(r.property_id, entry);
+    }
+    entry.totalCount++;
+    if (!r.is_occupied) entry.availableCount++;
+  }
+  return Array.from(byProperty.values());
+}
+
 export default function App() {
+  const [fontsLoaded] = useFonts({
+    Outfit_500Medium,
+    Outfit_600SemiBold,
+    Outfit_700Bold,
+    Manrope_400Regular,
+    Manrope_500Medium,
+    Manrope_600SemiBold,
+    Manrope_700Bold,
+  });
+
+  if (!fontsLoaded) {
+    return <View style={{ flex: 1, backgroundColor: COLORS.bg }} />;
+  }
+
   return (
     <ClerkProvider publishableKey={CLERK_PUBLISHABLE_KEY} tokenCache={tokenCache}>
       <AppScreens />
@@ -94,197 +240,88 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
 
   const [screen, setScreen] = useState<Screen>('splash');
   const [role, setRole] = useState<Role>(null);
-  const [selectedRoleChoice, setSelectedRoleChoice] = useState<Role>(null);
-  const [selectedLoginMethod, setSelectedLoginMethod] = useState<'phone' | 'email' | null>(null);
-  const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
   const [phone, setPhone] = useState('');
-  const [email, setEmail] = useState('');
-
-  const themeColors = themeMode === 'dark' ? {
-    background: '#0A1628',
-    backgroundAlt: '#112031',
-    surface: '#1A2E4A',
-    surfaceSoft: '#101F2A',
-    surfaceAlt2: '#1A1E2A',
-    border: '#2A3E5A',
-    borderSoft: '#314D6B',
-    text: '#FFFFFF',
-    textStrong: '#F8FBFF',
-    muted: '#8899AA',
-    mutedStrong: '#C6D3E1',
-    cardText: '#EAF2FF',
-    placeholder: '#556677',
-    iconSoft: 'rgba(255,255,255,0.04)',
-    pill: '#10223C',
-    input: '#1A2E4A',
-    shadow: '#000000',
-    allText: '#FFFFFF',
-    roleGreen: '#2ECC71',
-    roleBlue: '#3498DB',
-    roleAmber: '#C48A3F',
-    accent: '#2ECC71',
-  } : {
-    background: '#F3F7FB',
-    backgroundAlt: '#EAF2FF',
-    surface: '#FFFFFF',
-    surfaceSoft: '#EEF4FF',
-    surfaceAlt2: '#F9FBFF',
-    border: '#D9E3F0',
-    borderSoft: '#C9D7EA',
-    text: '#0F172A',
-    textStrong: '#111827',
-    muted: '#475569',
-    mutedStrong: '#334155',
-    cardText: '#1E293B',
-    placeholder: '#8A9AAD',
-    iconSoft: '#EDF3FF',
-    pill: '#EEF4FF',
-    input: '#F8FAFC',
-    shadow: '#B9C6D4',
-    allText: '#0F172A',
-    roleGreen: '#1E9D62',
-    roleBlue: '#2563EB',
-    roleAmber: '#B87619',
-    accent: '#1E9D62',
-  };
-
-  const roleLabel = role === 'landlord' ? 'Landlord' : role === 'tenant' ? 'Tenant' : 'User';
-  const landlordScale = useRef(new Animated.Value(1)).current;
-  const tenantScale = useRef(new Animated.Value(1)).current;
-  const phoneChoiceScale = useRef(new Animated.Value(1)).current;
-  const emailChoiceScale = useRef(new Animated.Value(1)).current;
-
-  useEffect(() => {
-    Animated.spring(landlordScale, {
-      toValue: selectedRoleChoice === 'landlord' ? 1.005 : 1,
-      friction: 8,
-      tension: 120,
-      useNativeDriver: true,
-    }).start();
-
-    Animated.spring(tenantScale, {
-      toValue: selectedRoleChoice === 'tenant' ? 1.005 : 1,
-      friction: 8,
-      tension: 120,
-      useNativeDriver: true,
-    }).start();
-
-    Animated.spring(phoneChoiceScale, {
-      toValue: selectedLoginMethod === 'phone' ? 1.01 : 1,
-      friction: 8,
-      tension: 120,
-      useNativeDriver: true,
-    }).start();
-
-    Animated.spring(emailChoiceScale, {
-      toValue: selectedLoginMethod === 'email' ? 1.01 : 1,
-      friction: 8,
-      tension: 120,
-      useNativeDriver: true,
-    }).start();
-  }, [selectedRoleChoice, selectedLoginMethod, landlordScale, tenantScale, phoneChoiceScale, emailChoiceScale]);
-
-  const handleRoleSelection = (nextRole: 'landlord' | 'tenant') => {
-    setRole(nextRole);
-    setSelectedRoleChoice(nextRole);
-    setAuthError('');
-    setEmailError('');
-
-    const target = nextRole === 'landlord' ? landlordScale : tenantScale;
-    Animated.sequence([
-      Animated.timing(target, {
-        toValue: 0.99,
-        duration: 80,
-        useNativeDriver: true,
-      }),
-      Animated.spring(target, {
-        toValue: 1.005,
-        friction: 8,
-        tension: 120,
-        useNativeDriver: true,
-      }),
-    ]).start();
-
-    setTimeout(() => setScreen('loginChoice'), 150);
-  };
-
-  const handleLoginChoice = (method: 'phone' | 'email') => {
-    setSelectedLoginMethod(method);
-    setAuthError('');
-    setEmailError('');
-    setScreen(method === 'phone' ? 'signUp' : 'emailSignIn');
-  };
-
-  useEffect(() => {
-    const authScreens: Screen[] = ['loginChoice', 'signUp', 'otp', 'emailSignUp', 'emailSignIn'];
-    if (authScreens.includes(screen) && role === null) {
-      setAuthError('');
-      setEmailError('');
-      setScreen('roleSelect');
-    }
-  }, [screen, role]);
-  const [password, setPassword] = useState('');
-  const [emailError, setEmailError] = useState('');
-  const [onboardingSlide, setOnboardingSlide] = useState(0);
-  const [onboardingReady, setOnboardingReady] = useState(false);
   const [otp, setOtp] = useState(['', '', '', '', '', '']);
   const inputs = useRef<Array<TextInput | null>>([]);
+
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [emailError, setEmailError] = useState('');
+
+  // null while we haven't checked AsyncStorage yet — the not-signed-in
+  // routing branch below waits for this before picking onboarding vs
+  // roleSelect, so a returning user never flashes the onboarding slides.
+  const [onboardingSeen, setOnboardingSeen] = useState<boolean | null>(null);
+  const [onboardingSlide, setOnboardingSlide] = useState(0);
+  useEffect(() => {
+    AsyncStorage.getItem('onboarding_seen').then(v => setOnboardingSeen(v === 'true'));
+  }, []);
 
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState('');
   const [pendingSignIn, setPendingSignIn] = useState(false);
   const [landlordId, setLandlordId] = useState<string | null>(null);
   const [landlordName, setLandlordName] = useState('');
+  const [landlordPhotoUrl, setLandlordPhotoUrl] = useState<string | null>(null);
+  const [editLandlordName, setEditLandlordName] = useState('');
+  const [editLandlordPhotoUri, setEditLandlordPhotoUri] = useState('');
+  const [editLandlordPhotoUrl, setEditLandlordPhotoUrl] = useState('');
+  const [editLandlordSaving, setEditLandlordSaving] = useState(false);
+  const [editLandlordError, setEditLandlordError] = useState('');
   const [tenantProfileId, setTenantProfileId] = useState<string | null>(null);
   const [tenantName, setTenantName] = useState('');
   const [tenantPhone, setTenantPhone] = useState('');
-  const [profileImage, setProfileImage] = useState<string | null>(null);
   const [tenantRoomId, setTenantRoomId] = useState<string | null>(null);
   const [tenantRoomInfo, setTenantRoomInfo] = useState<{ room_number: string; rent_amount: number; unit_type: string | null; property_name: string; property_location: string } | null>(null);
   const [tenantRoomPaid, setTenantRoomPaid] = useState(false);
+  const [tenantPaidThisMonth, setTenantPaidThisMonth] = useState(0);
   const [tenantRoomLoading, setTenantRoomLoading] = useState(true);
-  useEffect(() => {
-  if (screen === 'tenantDashboard') {
-    registerForPushNotifications();
-    const dueDate = new Date();
-    dueDate.setDate(dueDate.getDate() + 7);
-    scheduleRentReminders(800, dueDate, tenantName || 'Tenant');
-  }
-}, [screen]);
+  const [tenantRoomAssignedAt, setTenantRoomAssignedAt] = useState<string | null>(null);
+  const [tenantPaymentHistory, setTenantPaymentHistory] = useState<Payment[]>([]);
+  const [tenantOverdueMonths, setTenantOverdueMonths] = useState(0);
 
+  // Local push-notification reminder (Gilson) — separate channel from the
+  // Arkesel SMS reminders, doesn't need any API key. Still using a
+  // placeholder amount/due date until wired up to the tenant's actual room.
   useEffect(() => {
-    let active = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const checkOnboarding = async () => {
-      const seen = await AsyncStorage.getItem('onboarding_seen');
-      if (!active) return;
-      timer = setTimeout(() => {
-        if (!active) return;
-        setOnboardingReady(true);
-        setScreen(seen ? 'roleSelect' : 'onboarding');
-      }, 2500);
-    };
-    checkOnboarding();
-    return () => {
-      active = false;
-      if (timer) clearTimeout(timer);
-    };
-  }, []);
+    if (screen === 'tenantDashboard') {
+      registerForPushNotifications();
+      const dueDate = new Date();
+      dueDate.setDate(dueDate.getDate() + 7);
+      scheduleRentReminders(800, dueDate, tenantName || 'Tenant');
+    }
+  }, [screen]);
 
   const [newTenantName, setNewTenantName] = useState('');
   const [newTenantAge, setNewTenantAge] = useState('');
   const [newTenantOccupation, setNewTenantOccupation] = useState('');
   const [completeProfileSaving, setCompleteProfileSaving] = useState(false);
   const [completeProfileError, setCompleteProfileError] = useState('');
+  const [editProfileSaving, setEditProfileSaving] = useState(false);
+  const [editProfileError, setEditProfileError] = useState('');
 
   const [properties, setProperties] = useState<Property[]>([]);
   const [landlordRooms, setLandlordRooms] = useState<Room[]>([]);
   const [landlordLoading, setLandlordLoading] = useState(true);
   const [landlordPayments, setLandlordPayments] = useState<Payment[]>([]);
+  const [landlordPaymentHistory, setLandlordPaymentHistory] = useState<Payment[]>([]);
   const [roomTenants, setRoomTenants] = useState<Tenant[]>([]);
+  const [expandedHistoryRoomIds, setExpandedHistoryRoomIds] = useState<Set<string | number>>(new Set());
+
+  const [landlordPaidThroughPaystack, setLandlordPaidThroughPaystack] = useState<Payment[]>([]);
+  const [landlordWithdrawals, setLandlordWithdrawals] = useState<Withdrawal[]>([]);
+  const [withdrawLoading, setWithdrawLoading] = useState(true);
+  const [withdrawAmount, setWithdrawAmount] = useState('');
+  const [withdrawMomoNumber, setWithdrawMomoNumber] = useState('');
+  const [withdrawSubmitting, setWithdrawSubmitting] = useState(false);
+  const [withdrawError, setWithdrawError] = useState('');
 
   const [tenantRooms, setTenantRooms] = useState<TenantRoom[]>([]);
   const [tenantLoading, setTenantLoading] = useState(true);
+  const [propertySearchQuery, setPropertySearchQuery] = useState('');
+  const [selectedBrowsePropertyId, setSelectedBrowsePropertyId] = useState<number | string | null>(null);
+  const [brokenImageIds, setBrokenImageIds] = useState<Set<number | string>>(new Set());
+  const markImageBroken = (id: number | string) => setBrokenImageIds(prev => (prev.has(id) ? prev : new Set(prev).add(id)));
 
   const [newPropertyName, setNewPropertyName] = useState('');
   const [newPropertyLocation, setNewPropertyLocation] = useState('');
@@ -307,6 +344,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   const [editRooms, setEditRooms] = useState<Room[]>([]);
   const [savingRoomId, setSavingRoomId] = useState<string | number | null>(null);
   const [confirmDeleteRoomId, setConfirmDeleteRoomId] = useState<string | number | null>(null);
+  const [confirmVacateRoomId, setConfirmVacateRoomId] = useState<string | number | null>(null);
   const [newRoomNumber, setNewRoomNumber] = useState('');
   const [newRoomRent, setNewRoomRent] = useState('');
   const [newRoomUnitType, setNewRoomUnitType] = useState<string>(UNIT_TYPES[0]);
@@ -318,204 +356,45 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   const [requestError, setRequestError] = useState('');
   const [requestErrorRoomId, setRequestErrorRoomId] = useState<string | number | null>(null);
   const [sentRequestRoomIds, setSentRequestRoomIds] = useState<Set<string | number>>(new Set());
-  const [expandedUnitIds, setExpandedUnitIds] = useState<Set<string | number>>(new Set());
 
   const [logPaymentRoomId, setLogPaymentRoomId] = useState<string | number | null>(null);
   const [logPaymentAmount, setLogPaymentAmount] = useState('');
   const [logPaymentMethod, setLogPaymentMethod] = useState<'Cash' | 'Mobile Money' | 'Bank Transfer'>('Mobile Money');
   const [logPaymentSaving, setLogPaymentSaving] = useState(false);
 
-  const s = StyleSheet.create({
-    container: { flex: 1, backgroundColor: themeColors.background, alignItems: 'center', justifyContent: 'center', padding: 24 },
-    title: { fontSize: 48, fontWeight: '800', color: themeColors.text, letterSpacing: 3 },
-    heading: { fontSize: 28, fontWeight: '800', color: themeColors.text, textAlign: 'center', marginBottom: 8 },
-    subtitle: { fontSize: 15, color: themeColors.muted, textAlign: 'center', marginBottom: 40, marginTop: 8, lineHeight: 22 },
-    topRow: { width: '100%', flexDirection: 'row', justifyContent: 'flex-end', marginBottom: 12 },
-    themeToggle: { backgroundColor: themeColors.surface, borderRadius: 999, borderWidth: 1, borderColor: themeColors.border, paddingVertical: 8, paddingHorizontal: 12 },
-    themeToggleText: { color: themeColors.text, fontSize: 12, fontWeight: '700' },
-    roleBlock: { width: '100%', marginBottom: 18 },
-    roleCard: { width: '100%', backgroundColor: themeColors.surface, borderRadius: 18, padding: 24, borderWidth: 2, borderColor: themeColors.roleGreen, alignItems: 'center', shadowColor: themeColors.shadow, shadowOpacity: themeMode === 'dark' ? 0.18 : 0.1, shadowRadius: 12, shadowOffset: { width: 0, height: 8 }, elevation: 8, marginBottom: 18 },
-    roleCardSelectedLandlord: { borderColor: themeColors.roleGreen, shadowColor: themeColors.roleGreen, shadowOpacity: 0.35, shadowRadius: 14, shadowOffset: { width: 0, height: 0 }, backgroundColor: themeColors.surfaceSoft },
-    roleCardSelectedTenant: { borderColor: themeColors.roleBlue, shadowColor: themeColors.roleBlue, shadowOpacity: 0.35, shadowRadius: 14, shadowOffset: { width: 0, height: 0 }, backgroundColor: themeMode === 'dark' ? '#142D4A' : '#EAF3FF' },
-    roleCardTenant: { borderColor: themeColors.roleBlue },
-    cardIcon: { fontSize: 40, marginBottom: 12 },
-    cardTitle: { fontSize: 20, fontWeight: '800', color: themeColors.text, marginBottom: 6 },
-    cardDesc: { fontSize: 14, color: themeColors.muted, textAlign: 'center', lineHeight: 20 },
-    methodRowCompact: { flexDirection: 'row', gap: 10, marginTop: 12 },
-    methodButton: { flex: 1, borderRadius: 12, paddingVertical: 12, alignItems: 'center' },
-    phoneMethodButton: { backgroundColor: '#1D9E75' },
-    emailMethodButton: { backgroundColor: '#BA7517' },
-    methodButtonText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
-    choiceCard: {
-      width: '100%',
-      backgroundColor: themeColors.surfaceSoft,
-      borderRadius: 16,
-      paddingVertical: 16,
-      paddingHorizontal: 16,
-      marginBottom: 14,
-      borderWidth: 1,
-      borderColor: themeColors.border,
-      alignItems: 'flex-start',
-      shadowColor: themeColors.shadow,
-      shadowOpacity: themeMode === 'dark' ? 0.08 : 0.06,
-      shadowRadius: 8,
-      shadowOffset: { width: 0, height: 4 },
-      elevation: 4,
-    },
-    choiceCardSelected: {
-      borderColor: themeColors.roleGreen,
-      shadowColor: themeColors.roleGreen,
-      shadowOpacity: 0.18,
-      shadowRadius: 12,
-      shadowOffset: { width: 0, height: 0 },
-      backgroundColor: themeColors.backgroundAlt,
-    },
-    phoneChoiceCard: { borderColor: '#1D9E75', backgroundColor: themeMode === 'dark' ? '#101F2A' : '#ECFDF5' },
-    emailChoiceCard: { borderColor: '#C48A3F', backgroundColor: themeMode === 'dark' ? '#1A1E2A' : '#FFF7ED' },
-    choiceHeaderRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 10 },
-    choiceIconWrap: { width: 40, height: 40, borderRadius: 12, backgroundColor: themeColors.iconSoft, justifyContent: 'center', alignItems: 'center', marginRight: 12 },
-    choiceIcon: { fontSize: 22 },
-    choiceTitle: { color: themeColors.text, fontSize: 17, fontWeight: '800' },
-    choiceDesc: { color: themeColors.muted, fontSize: 14, textAlign: 'left', lineHeight: 20 },
-    infoPill: { marginTop: 8, paddingVertical: 10, paddingHorizontal: 16, borderRadius: 999, backgroundColor: themeColors.pill, borderWidth: 1, borderColor: themeColors.border },
-    infoPillText: { color: themeColors.mutedStrong, fontSize: 12, textAlign: 'center', fontWeight: '600' },
-    roleBadge: { backgroundColor: themeMode === 'dark' ? '#1A3A2A' : '#E8F8EF', borderRadius: 999, paddingVertical: 8, paddingHorizontal: 14, borderWidth: 1, borderColor: themeColors.roleGreen, marginBottom: 12 },
-    roleBadgeText: { color: themeColors.roleGreen, fontSize: 12, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 1 },
-    loginOptionsRow: { flexDirection: 'row', gap: 12, width: '100%', marginBottom: 8 },
-    phoneLoginButton: { flex: 1, backgroundColor: '#1D9E75' },
-    emailLoginButton: { flex: 1, backgroundColor: '#BA7517' },
-    back: { position: 'absolute', top: 60, left: 24 },
-    backText: { color: themeColors.muted, fontSize: 16, fontWeight: '600' },
-    inputContainer: { width: '100%', marginBottom: 24 },
-    inputLabel: { color: themeColors.muted, fontSize: 14, marginBottom: 8, fontWeight: '600' },
-    phoneRow: { flexDirection: 'row', alignItems: 'center' },
-    flag: { backgroundColor: themeColors.surface, borderRadius: 12, padding: 16, marginRight: 8, borderWidth: 1, borderColor: themeColors.border },
-    flagText: { color: themeColors.text, fontSize: 16, fontWeight: '700' },
-    input: { flex: 1, backgroundColor: themeColors.input, borderRadius: 12, padding: 16, color: themeColors.text, fontSize: 18, borderWidth: 1, borderColor: themeColors.border },
-    inputSpaced: { letterSpacing: 2 },
-    button: { width: '100%', backgroundColor: themeColors.accent, borderRadius: 14, padding: 18, alignItems: 'center', marginBottom: 16 },
-    buttonDisabled: { backgroundColor: themeMode === 'dark' ? '#1A3A2A' : '#D9E7E2' },
-    buttonText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
-    terms: { color: themeColors.placeholder, fontSize: 12, textAlign: 'center', lineHeight: 18 },
-    errorText: { color: '#E74C3C', fontSize: 13, textAlign: 'center', marginBottom: 16, fontWeight: '600' },
-    photoPicker: { width: 120, height: 120, borderRadius: 16, backgroundColor: themeColors.surface, borderWidth: 2, borderColor: themeColors.border, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'flex-end', marginBottom: 24, overflow: 'hidden' },
-    photoPickerPreview: { width: '100%', height: '100%', position: 'absolute' },
-    photoPickerIcon: { fontSize: 32, marginBottom: 4 },
-    photoPickerText: { color: themeColors.text, fontSize: 12, textAlign: 'center', paddingHorizontal: 6, paddingVertical: 4, width: '100%', backgroundColor: themeMode === 'dark' ? 'rgba(10, 22, 40, 0.7)' : 'rgba(15, 23, 42, 0.18)' },
-    otpRow: { flexDirection: 'row', justifyContent: 'space-between', width: '100%', marginBottom: 32 },
-    otpBox: { width: 48, height: 56, backgroundColor: themeColors.input, borderRadius: 12, borderWidth: 2, borderColor: themeColors.border, color: themeColors.text, fontSize: 24, fontWeight: '800' },
-    otpBoxFilled: { borderColor: themeColors.roleGreen },
-    resend: { color: themeColors.roleBlue, fontSize: 14, marginTop: 8, fontWeight: '700' },
-    dashHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 24, paddingTop: 60 },
-    dashGreeting: { color: themeColors.muted, fontSize: 14, fontWeight: '600' },
-    dashName: { color: themeColors.text, fontSize: 24, fontWeight: '800' },
-    avatar: { width: 44, height: 44, borderRadius: 22, backgroundColor: themeColors.roleGreen, alignItems: 'center', justifyContent: 'center' },
-    avatarText: { color: '#FFFFFF', fontSize: 18, fontWeight: '800' },
-    statsRow: { flexDirection: 'row', paddingHorizontal: 16, gap: 8, marginBottom: 24 },
-    statCard: { flex: 1, backgroundColor: themeColors.surface, borderRadius: 12, padding: 12, alignItems: 'center', borderWidth: 1, borderColor: themeColors.border },
-    statNumber: { color: themeColors.text, fontSize: 16, fontWeight: '800', marginBottom: 4 },
-    statLabel: { color: themeColors.muted, fontSize: 11, fontWeight: '600' },
-    sectionTitle: { color: themeColors.text, fontSize: 18, fontWeight: '800', paddingHorizontal: 24, marginBottom: 12 },
-    propertyCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: themeColors.surface, marginHorizontal: 16, marginBottom: 12, borderRadius: 14, padding: 16 },
-    propertyThumb: { width: 56, height: 56, borderRadius: 10, marginRight: 12, backgroundColor: themeColors.background },
-    propertyThumbPlaceholder: { width: 56, height: 56, borderRadius: 10, marginRight: 12, backgroundColor: themeColors.background, alignItems: 'center', justifyContent: 'center' },
-    propertyThumbPlaceholderIcon: { fontSize: 22 },
-    propertyInfo: { flex: 1 },
-    propertyName: { color: themeColors.text, fontSize: 16, fontWeight: '800', marginBottom: 4 },
-    propertyLocation: { color: themeColors.muted, fontSize: 13, marginBottom: 8 },
-    occupancyRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-    occupancyBar: { flex: 1, height: 6, backgroundColor: themeColors.background, borderRadius: 3 },
-    occupancyFill: { height: 6, backgroundColor: themeColors.roleGreen, borderRadius: 3 },
-    occupancyText: { color: themeColors.muted, fontSize: 12, fontWeight: '600' },
-    collectionText: { color: themeColors.roleGreen, fontSize: 12, marginTop: 6, fontWeight: '700' },
-    arrow: { color: themeColors.muted, fontSize: 24 },
-    addButton: { margin: 16, backgroundColor: themeColors.surface, borderRadius: 14, padding: 16, alignItems: 'center', borderWidth: 2, borderColor: themeColors.roleGreen },
-    addButtonText: { color: themeColors.roleGreen, fontSize: 16, fontWeight: '800' },
-    logoutButton: { margin: 24, padding: 16, borderRadius: 14, borderWidth: 1.5, borderColor: '#E74C3C', alignItems: 'center', width: '100%' },
-    logoutText: { color: '#E74C3C', fontWeight: '700', fontSize: 15 },
-    roomEditRow: { width: '100%', backgroundColor: themeColors.surface, borderRadius: 14, padding: 12, marginBottom: 10 },
-    roomEditFields: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
-    roomEditInput: { flex: 1, backgroundColor: themeColors.background, borderRadius: 10, padding: 10, color: themeColors.text, fontSize: 14, borderWidth: 1, borderColor: themeColors.border },
-    roomEditToggle: { flex: 1, backgroundColor: themeMode === 'dark' ? '#1A3A2A' : '#E8F8EF', borderRadius: 10, paddingVertical: 8, alignItems: 'center' },
-    roomEditToggleTaken: { backgroundColor: themeMode === 'dark' ? '#3A1A1A' : '#FDECEC' },
-    roomEditToggleText: { color: themeColors.roleGreen, fontSize: 12, fontWeight: '700' },
-    roomEditToggleTextTaken: { color: '#E74C3C' },
-    roomEditActions: { flexDirection: 'row', gap: 8 },
-    confirmDeleteText: { color: '#E74C3C', fontSize: 13, marginBottom: 8, fontWeight: '600' },
-    roomEditSaveBtn: { flex: 1, backgroundColor: themeColors.roleGreen, borderRadius: 10, paddingVertical: 8, alignItems: 'center' },
-    roomEditSaveBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
-    roomEditDeleteBtn: { flex: 1, backgroundColor: 'transparent', borderRadius: 10, paddingVertical: 8, alignItems: 'center', borderWidth: 1, borderColor: '#E74C3C' },
-    roomEditDeleteBtnText: { color: '#E74C3C', fontSize: 13, fontWeight: '700' },
-    addRoomRow: { width: '100%', backgroundColor: themeColors.surface, borderRadius: 14, padding: 12, marginTop: 8, borderWidth: 2, borderColor: themeColors.roleGreen, borderStyle: 'dashed' },
-    addRoomBtn: { backgroundColor: themeColors.roleGreen, borderRadius: 10, paddingVertical: 12, alignItems: 'center' },
-    addRoomBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
-    roomTenantInfo: { color: themeColors.roleBlue, fontSize: 12, marginBottom: 8, fontWeight: '700' },
-    paidBadge: { color: themeColors.roleGreen, fontSize: 12, fontWeight: '800', marginBottom: 8 },
-    logPaymentBtn: { backgroundColor: themeColors.roleGreen, borderRadius: 10, paddingVertical: 10, alignItems: 'center', marginBottom: 8 },
-    logPaymentBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
-    logPaymentForm: { marginBottom: 8, gap: 8 },
-    unitTypeGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
-    unitTypeChip: { backgroundColor: themeColors.surface, borderRadius: 8, paddingVertical: 8, paddingHorizontal: 12, borderWidth: 1, borderColor: themeColors.border },
-    unitTypeChipActive: { backgroundColor: themeMode === 'dark' ? '#1A3A2A' : '#E8F8EF', borderColor: themeColors.roleGreen },
-    unitTypeChipText: { color: themeColors.muted, fontSize: 12, fontWeight: '600' },
-    unitTypeChipTextActive: { color: themeColors.roleGreen, fontWeight: '800' },
-    methodRow: { flexDirection: 'row', gap: 6 },
-    methodChip: { flex: 1, backgroundColor: themeColors.background, borderRadius: 8, paddingVertical: 8, alignItems: 'center', borderWidth: 1, borderColor: themeColors.border },
-    methodChipActive: { backgroundColor: themeMode === 'dark' ? '#1A3A2A' : '#E8F8EF', borderColor: themeColors.roleGreen },
-    methodChipText: { color: themeColors.muted, fontSize: 11, fontWeight: '700' },
-    methodChipTextActive: { color: themeColors.roleGreen, fontWeight: '800' },
-    requestsList: { marginBottom: 8, gap: 8 },
-    requestRow: { backgroundColor: themeColors.background, borderRadius: 10, padding: 10 },
-    requestText: { color: themeColors.text, fontSize: 12, marginBottom: 2, fontWeight: '700' },
-    requestSubText: { color: themeColors.muted, fontSize: 11, marginBottom: 6 },
-    requestButton: { marginTop: 10, backgroundColor: themeColors.roleBlue, borderRadius: 10, paddingVertical: 10, alignItems: 'center' },
-    requestButtonText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
-    requestSentText: { marginTop: 10, color: themeColors.roleGreen, fontSize: 13, fontWeight: '800' },
-    requestForm: { marginTop: 10, gap: 8 },
-    rentCard: { margin: 16, backgroundColor: themeColors.surface, borderRadius: 16, padding: 20, borderWidth: 2, borderColor: themeColors.roleBlue },
-    rentCardTop: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 },
-    rentCardLabel: { color: themeColors.muted, fontSize: 13, fontWeight: '600' },
-    rentCardDate: { color: '#E74C3C', fontSize: 13, fontWeight: '700' },
-    rentCardAmount: { color: themeColors.text, fontSize: 36, fontWeight: '800', marginBottom: 4 },
-    rentCardRoom: { color: themeColors.muted, fontSize: 14, marginBottom: 16 },
-    payButton: { backgroundColor: themeColors.roleBlue, borderRadius: 12, padding: 16, alignItems: 'center' },
-    payButtonText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
-    roomCard: { backgroundColor: themeColors.surface, marginHorizontal: 16, marginBottom: 12, borderRadius: 14, padding: 16 },
-    roomThumb: { width: '100%', height: 140, borderRadius: 10, marginBottom: 12 },
-    roomInfo: { flex: 1 },
-    roomHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
-    roomName: { color: themeColors.text, fontSize: 16, fontWeight: '800' },
-    roomUnitNumber: { color: themeColors.roleBlue, fontSize: 11, marginBottom: 6, fontWeight: '700' },
-    roomBadge: { backgroundColor: themeMode === 'dark' ? '#1A3A2A' : '#E8F8EF', color: themeColors.roleGreen, fontSize: 12, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8 },
-    roomBadgeTaken: { backgroundColor: themeMode === 'dark' ? '#3A1A1A' : '#FDECEC', color: '#E74C3C' },
-    roomProperty: { color: themeColors.muted, fontSize: 13, marginBottom: 2 },
-    roomLocation: { color: themeColors.muted, fontSize: 13, marginBottom: 8 },
-    roomPrice: { color: themeColors.text, fontSize: 18, fontWeight: '800' },
-    roomPer: { color: themeColors.muted, fontSize: 13, fontWeight: 'normal' },
-    paymentSummary: { margin: 16, backgroundColor: themeColors.surface, borderRadius: 16, padding: 20, alignItems: 'center', borderWidth: 2, borderColor: themeColors.roleBlue },
-    paymentLabel: { color: themeColors.muted, fontSize: 14, marginBottom: 8, fontWeight: '600' },
-    paymentAmount: { color: themeColors.text, fontSize: 42, fontWeight: '800', marginBottom: 4 },
-    paymentRoom: { color: themeColors.muted, fontSize: 14 },
-    momoCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: themeColors.surface, marginHorizontal: 16, marginBottom: 10, borderRadius: 14, padding: 16, borderWidth: 2, borderColor: themeColors.roleGreen },
-    momoCardInactive: { borderColor: themeColors.border },
-    momoIcon: { fontSize: 28, marginRight: 12 },
-    momoInfo: { flex: 1 },
-    momoName: { color: themeColors.text, fontSize: 16, fontWeight: '800' },
-    momoDesc: { color: themeColors.muted, fontSize: 13 },
-    momoCheck: { color: themeColors.roleGreen, fontSize: 20 },
-    momoNumberContainer: { marginHorizontal: 16, marginTop: 8, marginBottom: 16 },
-    confirmPayButton: { margin: 16, backgroundColor: themeColors.roleGreen, borderRadius: 14, padding: 18, alignItems: 'center' },
-    confirmPayText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
-    paymentNote: { color: themeColors.placeholder, fontSize: 12, textAlign: 'center', paddingHorizontal: 24, marginBottom: 32, lineHeight: 18 },
-  });
+  const [momoProvider, setMomoProvider] = useState<'MTN' | 'Vodafone' | 'AirtelTigo'>('MTN');
+  const [momoNumber, setMomoNumber] = useState('');
+  const [paymentAmount, setPaymentAmount] = useState('');
+  const [paymentSubmitting, setPaymentSubmitting] = useState(false);
+  const [paymentError, setPaymentError] = useState('');
+  const [paymentSuccess, setPaymentSuccess] = useState(false);
+  const [paymentId, setPaymentId] = useState<string | null>(null);
+  const [otpRequired, setOtpRequired] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [paymentConfirmed, setPaymentConfirmed] = useState(false);
+
+  // Only Paystack-collected payments (provider_transaction_id set) count
+  // toward a landlord's withdrawable balance — manually logged cash/bank
+  // payments never touched CasaPay's Paystack account.
+  const totalEarnedAfterFee = landlordPaidThroughPaystack.reduce((sum, p) => sum + p.amount * (1 - PLATFORM_FEE_PERCENT), 0);
+  const reservedWithdrawals = landlordWithdrawals
+    .filter(w => w.status === 'pending' || w.status === 'paid')
+    .reduce((sum, w) => sum + w.amount, 0);
+  const availableBalance = Math.max(0, Math.round((totalEarnedAfterFee - reservedWithdrawals) * 100) / 100);
 
 // Resolves the signed-in Clerk user to a landlords/tenants row and routes to
 // the right dashboard, creating that row on first sign-up.
   useEffect(() => {
-    if (!onboardingReady) return;
     if (!authLoaded) return;
     if (!isSignedIn || !user) {
-      setScreen('roleSelect');
+      if (onboardingSeen === null) return; // still checking AsyncStorage
+      // Only redirect out of 'splash' (first load) or an authenticated-only
+      // screen (e.g. a sign-out); never interrupt a screen the user is
+      // actively navigating through pre-auth — this effect re-runs on every
+      // `role` change (picking Landlord/Tenant), and without this guard it
+      // used to bounce straight back to roleSelect mid-flow.
+      const preAuthScreens: Screen[] = ['onboarding', 'roleSelect', 'loginChoice', 'signUp', 'otp', 'emailSignUp', 'emailSignIn', 'emailVerify'];
+      setScreen(prev => (preAuthScreens.includes(prev) ? prev : onboardingSeen ? 'roleSelect' : 'onboarding'));
       return;
     }
     let cancelled = false;
@@ -525,12 +404,13 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
 
       const tryLandlord = async () => {
         const { data: landlordRow, error } = await supabase
-          .from('landlords').select('id, full_name').eq('clerk_user_id', clerkId).maybeSingle();
+          .from('landlords').select('id, full_name, photo_url').eq('clerk_user_id', clerkId).maybeSingle();
         if (cancelled) return true;
         if (error) console.error(error);
         if (landlordRow) {
           setLandlordId(landlordRow.id);
           setLandlordName(landlordRow.full_name ?? '');
+          setLandlordPhotoUrl(landlordRow.photo_url ?? null);
           setRole('landlord');
           setScreen('landlordDashboard');
           return true;
@@ -595,14 +475,17 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     })();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authLoaded, isSignedIn, user?.id, role, onboardingReady]);
+  }, [authLoaded, isSignedIn, user?.id, role, onboardingSeen]);
 
   // Sends the OTP SMS to the tenant or landlord phone number via Clerk
   const handleContinuePhone = async () => {
     if (!signIn || !signUp) return;
     setAuthError('');
     setAuthSubmitting(true);
-    const fullPhone = `+233${phone}`;
+    // Typing a full "+"-prefixed number bypasses the Ghana prefix — lets you
+    // sign in with a Clerk test number (e.g. +1 201-555-01XX, fixed code
+    // 424242) without spending real SMS credits during development.
+    const fullPhone = phone.startsWith('+') ? phone : `+233${phone}`;
     try {
       const attempt = await signIn.create({ identifier: fullPhone });
       const phoneFactor = attempt.supportedFirstFactors?.find(
@@ -660,6 +543,66 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     }
   };
 
+  const handleFinishOnboarding = async () => {
+    await AsyncStorage.setItem('onboarding_seen', 'true');
+    setOnboardingSeen(true);
+    setScreen('roleSelect');
+  };
+
+  // Starts email sign-up and sends the verification code; the actual
+  // account isn't created until that code is confirmed on 'emailVerify'.
+  const handleEmailSignUp = async () => {
+    setEmailError('');
+    if (!email.trim() || !password) return setEmailError('Enter your email and password.');
+    if (password.length < 8) return setEmailError('Password must be at least 8 characters.');
+    if (!signUp) return setEmailError('Email sign-up is not available right now.');
+    setAuthSubmitting(true);
+    try {
+      await signUp.create({ emailAddress: email.trim(), password });
+      await signUp.prepareEmailAddressVerification({ strategy: 'email_code' });
+      setOtp(['', '', '', '', '', '']);
+      setScreen('emailVerify');
+    } catch (err: any) {
+      setEmailError(err?.errors?.[0]?.message ?? err.message ?? 'Sign up failed. Please try again.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  // Confirms the code sent by handleEmailSignUp and activates the session —
+  // setActive flips isSignedIn, and the routing effect above takes it from there.
+  const handleVerifyEmailCode = async () => {
+    if (!signUp || !setActive) return;
+    setAuthError('');
+    setAuthSubmitting(true);
+    const code = otp.join('');
+    try {
+      const result = await signUp.attemptEmailAddressVerification({ code });
+      if (result.status !== 'complete') throw new Error(`Unexpected status: ${result.status}`);
+      await setActive({ session: result.createdSessionId });
+    } catch (err: any) {
+      setAuthError(err?.errors?.[0]?.message ?? err.message ?? 'Verification failed');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleEmailSignIn = async () => {
+    setEmailError('');
+    if (!email.trim() || !password) return setEmailError('Enter your email and password.');
+    if (!signIn || !setActive) return setEmailError('Email sign-in is not available right now.');
+    setAuthSubmitting(true);
+    try {
+      const result = await signIn.create({ identifier: email.trim(), password });
+      if (result.status !== 'complete' || !result.createdSessionId) throw new Error('Email verification is required before signing in.');
+      await setActive({ session: result.createdSessionId });
+    } catch (err: any) {
+      setEmailError(err?.errors?.[0]?.message ?? err.message ?? 'Sign in failed. Check your email and password.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
   const handleCompleteProfile = async () => {
     if (!user) return;
     setCompleteProfileError('');
@@ -691,25 +634,15 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     setScreen('tenantDashboard');
   };
 
-  const pickProfileImage = async () => {
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      allowsEditing: true,
-      aspect: [1, 1],
-      quality: 0.8,
-    });
-    if (!result.canceled && result.assets[0]) setProfileImage(result.assets[0].uri);
-  };
-
   const openEditProfile = async () => {
     if (!tenantProfileId) return;
+    setEditProfileError('');
     const { data } = await supabase
       .from('tenants')
-      .select('full_name, phone, age, occupation')
+      .select('full_name, age, occupation')
       .eq('id', tenantProfileId)
       .maybeSingle();
     setNewTenantName(data?.full_name ?? tenantName);
-    setTenantPhone(data?.phone ?? tenantPhone);
     setNewTenantAge(data?.age ? String(data.age) : '');
     setNewTenantOccupation(data?.occupation ?? '');
     setScreen('editProfile');
@@ -717,17 +650,19 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
 
   const handleUpdateProfile = async () => {
     if (!tenantProfileId) return;
-    setCompleteProfileError('');
-    setCompleteProfileSaving(true);
-    const { error } = await supabase.from('tenants').update({
-      full_name: newTenantName.trim(),
-      phone: tenantPhone.trim(),
-      age: parseInt(newTenantAge, 10),
-      occupation: newTenantOccupation.trim(),
-    }).eq('id', tenantProfileId);
-    setCompleteProfileSaving(false);
+    setEditProfileError('');
+    setEditProfileSaving(true);
+    const { error } = await supabase
+      .from('tenants')
+      .update({
+        full_name: newTenantName.trim(),
+        age: parseInt(newTenantAge, 10),
+        occupation: newTenantOccupation.trim(),
+      })
+      .eq('id', tenantProfileId);
+    setEditProfileSaving(false);
     if (error) {
-      setCompleteProfileError(error.message);
+      setEditProfileError(error.message);
       return;
     }
     setTenantName(newTenantName.trim());
@@ -738,6 +673,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     await signOut();
     setLandlordId(null);
     setLandlordName('');
+    setLandlordPhotoUrl(null);
     setTenantProfileId(null);
     setTenantName('');
     setTenantPhone('');
@@ -749,10 +685,6 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     setRole(null);
     setPhone('');
     setOtp(['', '', '', '', '', '']);
-    setEmail('');
-    setPassword('');
-    setEmailError('');
-    setScreen('roleSelect');
   };
 
   const fetchLandlordData = async (): Promise<{ properties: Property[]; rooms: Room[]; payments: Payment[] }> => {
@@ -769,6 +701,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       setLandlordRooms([]);
       setLandlordPayments([]);
       setRoomTenants([]);
+      setRoomRequests([]);
       return { properties: fetchedProperties, rooms: [], payments: [] };
     }
 
@@ -782,12 +715,14 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
 
     if (fetchedRooms.length === 0) {
       setLandlordPayments([]);
+      setLandlordPaymentHistory([]);
       setRoomTenants([]);
+      setRoomRequests([]);
       return { properties: fetchedProperties, rooms: fetchedRooms, payments: [] };
     }
 
     const roomIds = fetchedRooms.map(r => r.id);
-    const [{ data: paymentsData, error: paymentsError }, { data: tenantsData, error: tenantsError }] = await Promise.all([
+    const [{ data: paymentsData, error: paymentsError }, { data: historyData, error: historyError }, { data: tenantsData, error: tenantsError }] = await Promise.all([
       supabase
         .from('payments')
         .select('*')
@@ -795,15 +730,24 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         .eq('paid_for_month', getCurrentMonthStart())
         .in('room_id', roomIds),
       supabase
+        .from('payments')
+        .select('*')
+        .eq('status', 'paid')
+        .in('paid_for_month', getMonthsBack(HISTORY_MONTHS_LOOKBACK))
+        .in('room_id', roomIds),
+      supabase
         .from('tenants')
         .select('*')
         .in('room_id', roomIds),
     ]);
     if (paymentsError) console.error(paymentsError);
+    if (historyError) console.error(historyError);
     if (tenantsError) console.error(tenantsError);
     const fetchedPayments = paymentsData ?? [];
     setLandlordPayments(fetchedPayments);
+    setLandlordPaymentHistory(historyData ?? []);
     setRoomTenants(tenantsData ?? []);
+    await fetchPendingRequests(roomIds);
 
     return { properties: fetchedProperties, rooms: fetchedRooms, payments: fetchedPayments };
   };
@@ -822,11 +766,35 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   }, [screen, landlordId]);
 
   useEffect(() => {
-    if (screen !== 'tenantDashboard') return;
+    if (screen !== 'withdraw' || !landlordId) return;
+    let cancelled = false;
+    setWithdrawLoading(true);
+    (async () => {
+      const roomIds = landlordRooms.map(r => r.id);
+      const [{ data: paidData, error: paidError }, { data: withdrawalsData, error: withdrawalsError }, { data: landlordRow }] = await Promise.all([
+        roomIds.length > 0
+          ? supabase.from('payments').select('*').eq('status', 'paid').not('provider_transaction_id', 'is', null).in('room_id', roomIds)
+          : Promise.resolve({ data: [] as Payment[], error: null }),
+        supabase.from('withdrawals').select('*').eq('landlord_id', landlordId).order('requested_at', { ascending: false }),
+        supabase.from('landlords').select('phone').eq('id', landlordId).maybeSingle(),
+      ]);
+      if (cancelled) return;
+      if (paidError) console.error(paidError);
+      if (withdrawalsError) console.error(withdrawalsError);
+      setLandlordPaidThroughPaystack(paidData ?? []);
+      setLandlordWithdrawals((withdrawalsData as unknown as Withdrawal[]) ?? []);
+      setWithdrawMomoNumber(prev => prev || landlordRow?.phone || '');
+      setWithdrawLoading(false);
+    })();
+    return () => { cancelled = true; };
+  }, [screen, landlordId, landlordRooms]);
+
+  useEffect(() => {
+    if (screen !== 'browseRooms' && screen !== 'browsePropertyRooms' && screen !== 'tenantDashboard') return;
     let cancelled = false;
     setTenantLoading(true);
     (async () => {
-      const { data, error } = await supabase.from('rooms').select('*, properties(name, location, photo_url)');
+      const { data, error } = await supabase.from('rooms').select('*, properties(name, location, photo_url, created_at)');
       if (cancelled) return;
       if (error) console.error(error);
       setTenantRooms((data as unknown as TenantRoom[]) ?? []);
@@ -865,22 +833,102 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         setTenantRoomInfo(null);
       }
 
-      const { data: paymentRows, error: paymentError } = await supabase
-        .from('payments')
-        .select('id')
-        .eq('room_id', tenantRoomId)
-        .eq('status', 'paid')
-        .eq('paid_for_month', getCurrentMonthStart());
+      const [{ data: historyRows, error: historyError }, { data: tenantRow }] = await Promise.all([
+        supabase
+          .from('payments')
+          .select('*')
+          .eq('room_id', tenantRoomId)
+          .in('paid_for_month', getMonthsBack(HISTORY_MONTHS_LOOKBACK)),
+        tenantProfileId
+          ? supabase.from('tenants').select('room_assigned_at').eq('id', tenantProfileId).maybeSingle()
+          : Promise.resolve({ data: null }),
+      ]);
       if (cancelled) return;
-      if (paymentError) console.error(paymentError);
-      setTenantRoomPaid((paymentRows?.length ?? 0) > 0);
+      if (historyError) console.error(historyError);
+      const fetchedHistory = historyRows ?? [];
+      setTenantPaymentHistory(fetchedHistory);
+      const roomAssignedAt = tenantRow?.room_assigned_at ?? null;
+      setTenantRoomAssignedAt(roomAssignedAt);
+
+      const rentAmount = roomData?.rent_amount ?? 0;
+      const paidRows = fetchedHistory.filter(p => p.status === 'paid');
+      const paidThisMonth = paidRows
+        .filter(p => p.paid_for_month === getCurrentMonthStart())
+        .reduce((sum, p) => sum + p.amount, 0);
+      setTenantPaidThisMonth(paidThisMonth);
+      setTenantRoomPaid(rentAmount > 0 && paidThisMonth >= rentAmount);
+      const paidMonths = paidMonthsAtOrAboveRent(paidRows, rentAmount);
+      setTenantOverdueMonths(computeOverdueMonths(paidMonths, roomAssignedAt));
+
       setTenantRoomLoading(false);
     })();
     return () => { cancelled = true; };
   }, [screen, tenantRoomId]);
 
+  // Keeps the tenant's "paid this month" badge live if a Paystack webhook
+  // flips the payment status while they're sitting on the dashboard.
+  useEffect(() => {
+    if (screen !== 'tenantDashboard' || !tenantRoomId) return;
+    const channel = supabase
+      .channel(`tenant-room-payments-${tenantRoomId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'payments', filter: `room_id=eq.${tenantRoomId}` }, async () => {
+        const { data: paidRows } = await supabase
+          .from('payments')
+          .select('id')
+          .eq('room_id', tenantRoomId)
+          .eq('status', 'paid')
+          .eq('paid_for_month', getCurrentMonthStart());
+        setTenantRoomPaid((paidRows?.length ?? 0) > 0);
+      })
+      .subscribe();
+    return () => { supabase.removeChannel(channel); };
+  }, [screen, tenantRoomId]);
+
+  // Watches the in-flight Paystack payment so the checkout screen updates
+  // the moment the webhook confirms it, without the tenant navigating away.
+  useEffect(() => {
+    if (screen !== 'payment' || !paymentId) return;
+    const channel = supabase
+      .channel(`payment-status-${paymentId}`)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'payments', filter: `id=eq.${paymentId}` }, (payload) => {
+        const newStatus = (payload.new as { status?: string } | undefined)?.status;
+        if (newStatus === 'paid') {
+          setPaymentConfirmed(true);
+        } else if (newStatus === 'failed') {
+          setPaymentConfirmed(false);
+          setPaymentSuccess(false);
+          setPaymentError('Paystack reported this payment failed. Please try again.');
+        }
+      })
+      .subscribe();
+    return () => { supabase.removeChannel(channel); };
+  }, [screen, paymentId]);
+
+  // Keeps landlord "paid this month" / overdue badges live for the property
+  // being viewed, without requiring a manual refresh.
+  useEffect(() => {
+    if (screen !== 'propertyDetail' || editRooms.length === 0) return;
+    const roomIds = editRooms.map(r => r.id).join(',');
+    const channel = supabase
+      .channel(`property-payments-${selectedPropertyId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'payments', filter: `room_id=in.(${roomIds})` }, () => {
+        fetchLandlordData();
+      })
+      .subscribe();
+    return () => { supabase.removeChannel(channel); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, selectedPropertyId, editRooms.map(r => r.id).join(',')]);
+
   // Launches the picker, uploads the chosen image to Supabase Storage, and
   // returns its public URL. Callers own their own preview/error/loading state.
+  //
+  // Two real bugs fixed here: (1) fetch(uri).then(r => r.blob()) silently
+  // uploads 0-byte files on React Native — Supabase's upload() doesn't error,
+  // it just writes nothing, so images "succeed" but never render. Reading the
+  // file as base64 and decoding to a real ArrayBuffer avoids that. (2) iOS's
+  // picker often returns HEIC photos, which don't render in <Image> on
+  // Android or web — manipulateAsync re-encodes everything to a real JPEG
+  // regardless of source format.
   const pickAndUploadPhoto = async (): Promise<string | null> => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
@@ -889,15 +937,14 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.7 });
     if (result.canceled) return null;
 
-    const uri = result.assets[0].uri;
-    const response = await fetch(uri);
-    const blob = await response.blob();
-    const mimeToExt: Record<string, string> = { 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/jpeg': 'jpg' };
-    const fileExt = mimeToExt[blob.type] ?? 'jpg';
-    const fileName = `${Date.now()}.${fileExt}`;
+    const manipulated = await manipulateAsync(result.assets[0].uri, [], { compress: 0.7, format: SaveFormat.JPEG });
+    const base64 = await new File(manipulated.uri).base64();
+    const arrayBuffer = decodeBase64(base64);
+
+    const fileName = `${Date.now()}.jpg`;
     const { error: uploadError } = await supabase.storage
       .from('property-photos')
-      .upload(fileName, blob, { contentType: blob.type || 'image/jpeg' });
+      .upload(fileName, arrayBuffer, { contentType: 'image/jpeg' });
     if (uploadError) throw uploadError;
     const { data: urlData } = supabase.storage.from('property-photos').getPublicUrl(fileName);
     return urlData.publicUrl;
@@ -933,6 +980,48 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     } finally {
       setPhotoUploading(false);
     }
+  };
+
+  const openEditLandlordProfile = () => {
+    setEditLandlordName(landlordName);
+    setEditLandlordPhotoUri(landlordPhotoUrl ?? '');
+    setEditLandlordPhotoUrl(landlordPhotoUrl ?? '');
+    setEditLandlordError('');
+    setScreen('editLandlordProfile');
+  };
+
+  const handlePickPhotoForLandlord = async () => {
+    setEditLandlordError('');
+    setPhotoUploading(true);
+    try {
+      const url = await pickAndUploadPhoto();
+      if (url) {
+        setEditLandlordPhotoUri(url);
+        setEditLandlordPhotoUrl(url);
+      }
+    } catch (err) {
+      setEditLandlordError(err instanceof Error ? err.message : 'Failed to upload photo');
+    } finally {
+      setPhotoUploading(false);
+    }
+  };
+
+  const handleUpdateLandlordProfile = async () => {
+    if (!landlordId) return;
+    setEditLandlordError('');
+    setEditLandlordSaving(true);
+    const { error } = await supabase
+      .from('landlords')
+      .update({ full_name: editLandlordName.trim(), photo_url: editLandlordPhotoUrl || null })
+      .eq('id', landlordId);
+    setEditLandlordSaving(false);
+    if (error) {
+      setEditLandlordError(error.message);
+      return;
+    }
+    setLandlordName(editLandlordName.trim());
+    setLandlordPhotoUrl(editLandlordPhotoUrl || null);
+    setScreen('landlordDashboard');
   };
 
   const handleAddProperty = async () => {
@@ -1086,57 +1175,123 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     await refreshEditRooms();
   };
 
-  const handleApproveRequest = async (request: RoomRequest) => {
-    if (!request.tenant_id) {
-      setEditPropertyError('This request has no linked tenant profile and cannot be approved.');
-      return;
-    }
-    setRequestActionId(request.id);
-    setEditPropertyError('');
+  // Shared DB mutations for approve/decline — no refetching, so both the
+  // property-scoped and landlord-wide (Requests screen) callers can pick
+  // their own refresh strategy afterward.
+  const approveRequestCore = async (request: RoomRequest): Promise<string | null> => {
+    if (!request.tenant_id) return 'This request has no linked tenant profile and cannot be approved.';
     const { error: tenantError } = await supabase
       .from('tenants')
-      .update({ room_id: request.room_id })
+      .update({ room_id: request.room_id, room_assigned_at: new Date().toISOString() })
       .eq('id', request.tenant_id);
-    if (tenantError) {
-      setRequestActionId(null);
-      setEditPropertyError(tenantError.message);
-      return;
-    }
+    if (tenantError) return tenantError.message;
     const { error: roomError } = await supabase
       .from('rooms')
       .update({ is_occupied: true })
       .eq('id', request.room_id);
-    if (roomError) {
-      setRequestActionId(null);
-      setEditPropertyError(roomError.message);
-      return;
-    }
+    if (roomError) return roomError.message;
     const { error: reqError } = await supabase.from('room_requests').update({ status: 'approved' }).eq('id', request.id);
-    if (reqError) {
-      setRequestActionId(null);
-      setEditPropertyError(reqError.message);
-      return;
-    }
+    if (reqError) return reqError.message;
     // A tenant can only hold one room — their other pending requests no longer apply.
     await supabase
       .from('room_requests')
       .update({ status: 'declined' })
       .eq('tenant_id', request.tenant_id)
       .eq('status', 'pending');
+    return null;
+  };
+
+  const declineRequestCore = async (request: RoomRequest): Promise<string | null> => {
+    const { error } = await supabase.from('room_requests').update({ status: 'declined' }).eq('id', request.id);
+    return error?.message ?? null;
+  };
+
+  const handleApproveRequest = async (request: RoomRequest) => {
+    setRequestActionId(request.id);
+    setEditPropertyError('');
+    const error = await approveRequestCore(request);
     setRequestActionId(null);
+    if (error) {
+      setEditPropertyError(error);
+      return;
+    }
     await refreshEditRooms();
   };
 
   const handleDeclineRequest = async (request: RoomRequest) => {
     setRequestActionId(request.id);
     setEditPropertyError('');
-    const { error } = await supabase.from('room_requests').update({ status: 'declined' }).eq('id', request.id);
+    const error = await declineRequestCore(request);
     setRequestActionId(null);
     if (error) {
-      setEditPropertyError(error.message);
+      setEditPropertyError(error);
       return;
     }
     await refreshEditRooms();
+  };
+
+  const handleApproveRequestGlobal = async (request: RoomRequest) => {
+    setRequestActionId(request.id);
+    setEditPropertyError('');
+    const error = await approveRequestCore(request);
+    setRequestActionId(null);
+    if (error) {
+      setEditPropertyError(error);
+      return;
+    }
+    await fetchLandlordData();
+  };
+
+  const handleDeclineRequestGlobal = async (request: RoomRequest) => {
+    setRequestActionId(request.id);
+    setEditPropertyError('');
+    const error = await declineRequestCore(request);
+    setRequestActionId(null);
+    if (error) {
+      setEditPropertyError(error);
+      return;
+    }
+    await fetchLandlordData();
+  };
+
+  const paidAmountForRoom = (roomId: string | number) =>
+    landlordPayments.filter(p => p.room_id === roomId).reduce((sum, p) => sum + p.amount, 0);
+
+  const handleRequestWithdrawal = async () => {
+    if (!landlordId) return;
+    const amount = parseFloat(withdrawAmount);
+    if (!(amount > 0)) {
+      setWithdrawError('Enter an amount to withdraw.');
+      return;
+    }
+    if (amount > availableBalance) {
+      setWithdrawError(`You can withdraw at most GH₵${availableBalance} right now.`);
+      return;
+    }
+    if (withdrawMomoNumber.length < 9) {
+      setWithdrawError('Enter a valid mobile money number.');
+      return;
+    }
+    setWithdrawSubmitting(true);
+    setWithdrawError('');
+    const { error } = await supabase.from('withdrawals').insert({
+      landlord_id: landlordId,
+      amount,
+      momo_number: withdrawMomoNumber,
+      status: 'pending',
+    });
+    setWithdrawSubmitting(false);
+    if (error) {
+      setWithdrawError(error.message);
+      return;
+    }
+    setWithdrawAmount('');
+    const { data: withdrawalsData } = await supabase
+      .from('withdrawals')
+      .select('*')
+      .eq('landlord_id', landlordId)
+      .order('requested_at', { ascending: false });
+    setLandlordWithdrawals((withdrawalsData as unknown as Withdrawal[]) ?? []);
   };
 
   const handleLogPayment = async (room: Room) => {
@@ -1166,6 +1321,87 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     await refreshEditRooms();
   };
 
+  // Kicks off a real Paystack mobile money charge via the
+  // paystack-initiate-payment Edge Function (which holds the Paystack secret
+  // key server-side). The payments row is written by the function, starting
+  // 'pending'; the paystack-webhook function flips it to 'paid' once Paystack
+  // independently confirms the transaction.
+  const handleConfirmPayment = async () => {
+    if (!tenantRoomId || !tenantProfileId || !tenantRoomInfo) return;
+    if (momoNumber.length < 9) {
+      setPaymentError('Enter a valid mobile money number.');
+      return;
+    }
+    const remaining = Math.max(0, tenantRoomInfo.rent_amount - tenantPaidThisMonth);
+    const amount = parseFloat(paymentAmount);
+    if (!(amount > 0)) {
+      setPaymentError('Enter an amount to pay.');
+      return;
+    }
+    if (amount > remaining) {
+      setPaymentError(`You can pay at most GH₵${remaining} this month.`);
+      return;
+    }
+    setPaymentSubmitting(true);
+    setPaymentError('');
+    const { data, error } = await supabase.functions.invoke('paystack-initiate-payment', {
+      body: {
+        tenantId: tenantProfileId,
+        roomId: tenantRoomId,
+        amount,
+        provider: momoProvider,
+        momoNumber,
+      },
+    });
+    setPaymentSubmitting(false);
+    if (error || !data) {
+      setPaymentError(error?.message ?? 'Could not start payment.');
+      return;
+    }
+    if (data.status === 'otp_required') {
+      setPaymentId(data.paymentId);
+      setOtpRequired(true);
+      return;
+    }
+    if (data.status === 'failed') {
+      setPaymentError(data.message ?? 'Payment could not be initiated.');
+      return;
+    }
+    setPaymentId(data.paymentId);
+    setPaymentSuccess(true);
+  };
+
+  // Some Paystack channels (e.g. Vodafone Cash) require the payer to approve
+  // via an OTP before the charge can proceed — this resubmits the same
+  // payment (by id, so the same Paystack reference is reused) with that code.
+  const handleSubmitOtp = async () => {
+    if (!paymentId || otpCode.length < 4) return;
+    setPaymentSubmitting(true);
+    setPaymentError('');
+    const { data, error } = await supabase.functions.invoke('paystack-initiate-payment', {
+      body: {
+        tenantId: tenantProfileId,
+        roomId: tenantRoomId,
+        amount: parseFloat(paymentAmount),
+        provider: momoProvider,
+        momoNumber,
+        paymentId,
+        otpcode: otpCode,
+      },
+    });
+    setPaymentSubmitting(false);
+    if (error || !data) {
+      setPaymentError(error?.message ?? 'Could not confirm payment.');
+      return;
+    }
+    if (data.status === 'failed') {
+      setPaymentError(data.message ?? 'Payment could not be confirmed.');
+      return;
+    }
+    setOtpRequired(false);
+    setPaymentSuccess(true);
+  };
+
   const handleDeleteRoom = async (room: Room) => {
     setSavingRoomId(room.id);
     setEditPropertyError('');
@@ -1174,6 +1410,31 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     setConfirmDeleteRoomId(null);
     if (error) {
       setEditPropertyError(error.message);
+      return;
+    }
+    await refreshEditRooms();
+  };
+
+  const handleVacateRoom = async (room: Room) => {
+    const occupant = roomTenants.find(t => t.room_id === room.id);
+    if (!occupant) {
+      setEditPropertyError('No tenant found for this room.');
+      setConfirmVacateRoomId(null);
+      return;
+    }
+    setSavingRoomId(room.id);
+    setEditPropertyError('');
+    const { error: tenantError } = await supabase.from('tenants').update({ room_id: null }).eq('id', occupant.id);
+    if (tenantError) {
+      setSavingRoomId(null);
+      setEditPropertyError(tenantError.message);
+      return;
+    }
+    const { error: roomError } = await supabase.from('rooms').update({ is_occupied: false }).eq('id', room.id);
+    setSavingRoomId(null);
+    setConfirmVacateRoomId(null);
+    if (roomError) {
+      setEditPropertyError(roomError.message);
       return;
     }
     await refreshEditRooms();
@@ -1221,13 +1482,39 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     setSentRequestRoomIds(prev => new Set(prev).add(roomId));
   };
 
-  // Handles input for each OTP digit box and auto-advances to the next box
-  // Handles input for each OTP digit box and auto-advances to the next box
+  // Handles input for each OTP digit box and auto-advances to the next box.
+  // iOS/Android autofill drops the whole suggested code into whichever box
+  // is focused rather than distributing it — split it across the remaining
+  // boxes when that happens (a single keystroke never has length > 1).
   const handleOtpChange = (value: string, index: number) => {
+    const digits = value.replace(/[^0-9]/g, '');
+    if (digits.length > 1) {
+      const newOtp = [...otp];
+      let lastFilled = index;
+      for (let i = 0; i < digits.length && index + i < 6; i++) {
+        newOtp[index + i] = digits[i];
+        lastFilled = index + i;
+      }
+      setOtp(newOtp);
+      if (lastFilled >= 5) {
+        inputs.current[5]?.blur();
+      } else {
+        inputs.current[lastFilled + 1]?.focus();
+      }
+      return;
+    }
     const newOtp = [...otp];
-    newOtp[index] = value;
+    newOtp[index] = digits;
     setOtp(newOtp);
-    if (value && index < 5) inputs.current[index + 1]?.focus();
+    if (digits && index < 5) inputs.current[index + 1]?.focus();
+  };
+
+  // Backspace on an already-empty box moves focus to the previous box so
+  // the user can correct a mistake without tapping each box manually.
+  const handleOtpKeyPress = (key: string, index: number) => {
+    if (key === 'Backspace' && !otp[index] && index > 0) {
+      inputs.current[index - 1]?.focus();
+    }
   };
 
   // ==================== SPLASH SCREEN ====================
@@ -1241,30 +1528,33 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     );
   }
 
+  // ==================== ONBOARDING ====================
   if (screen === 'onboarding') {
     const slides = [
-      { icon: '💳', title: 'Pay rent with Mobile Money', desc: 'Use MTN MoMo, Telecel Cash or AirtelTigo to pay rent instantly from your phone.' },
-      { icon: '🏠', title: 'Find and request rooms near you', desc: 'Browse available rooms, see real prices and request a room directly in the app.' },
-      { icon: '📊', title: 'Landlords track everything', desc: 'Manage properties, approve tenants, track payments and send reminders from one dashboard.' },
+      { icon: 'credit-card' as const, title: 'Pay rent with Mobile Money', desc: 'MTN MoMo, Vodafone Cash or AirtelTigo, right from your phone.' },
+      { icon: 'search' as const, title: 'Find a room near you', desc: 'Browse real listings and request a room in the app.' },
+      { icon: 'bar-chart-2' as const, title: 'Landlords track everything', desc: 'Properties, tenants and payments in one dashboard.' },
     ];
     const current = slides[onboardingSlide];
-    const handleFinishOnboarding = async () => {
-      await AsyncStorage.setItem('onboarding_seen', 'true');
-      setScreen('roleSelect');
-    };
+    const isLast = onboardingSlide === slides.length - 1;
     return (
       <View style={s.container}>
-        <Text style={{ fontSize: 80, marginBottom: 32 }}>{current.icon}</Text>
+        <View style={s.onboardingIconWrap}>
+          <Feather name={current.icon} size={40} color={COLORS.emerald} />
+        </View>
         <Text style={s.heading}>{current.title}</Text>
         <Text style={s.subtitle}>{current.desc}</Text>
-        <View style={{ flexDirection: 'row', gap: 8, marginBottom: 40, marginTop: 32 }}>
+        <View style={s.onboardingDots}>
           {slides.map((_, index) => (
-            <View key={index} style={{ width: index === onboardingSlide ? 24 : 8, height: 8, borderRadius: 4, backgroundColor: index === onboardingSlide ? '#1D9E75' : '#2A3E5A' }} />
+            <View key={index} style={[s.onboardingDot, index === onboardingSlide && s.onboardingDotActive]} />
           ))}
         </View>
-        <TouchableOpacity style={s.button} onPress={onboardingSlide < slides.length - 1 ? () => setOnboardingSlide(onboardingSlide + 1) : handleFinishOnboarding}>
-          <Text style={s.buttonText}>{onboardingSlide < slides.length - 1 ? 'Next →' : 'Get Started 🚀'}</Text>
+        <TouchableOpacity style={s.button} onPress={isLast ? handleFinishOnboarding : () => setOnboardingSlide(onboardingSlide + 1)}>
+          <Text style={s.buttonText}>{isLast ? 'Get Started →' : 'Next →'}</Text>
         </TouchableOpacity>
+        {!isLast ? (
+          <TouchableOpacity onPress={handleFinishOnboarding}><Text style={s.resend}>Skip</Text></TouchableOpacity>
+        ) : null}
       </View>
     );
   }
@@ -1273,98 +1563,42 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   if (screen === 'roleSelect') {
     return (
       <View style={s.container}>
-        <View style={s.topRow}>
-          <View style={{ flex: 1 }} />
-          <TouchableOpacity style={s.themeToggle} onPress={() => setThemeMode((current) => current === 'dark' ? 'light' : 'dark')}>
-            <Text style={s.themeToggleText}>{themeMode === 'dark' ? 'Light mode' : 'Dark mode'}</Text>
-          </TouchableOpacity>
-        </View>
-
         <Text style={s.heading}>Welcome to Casapay</Text>
-        <Text style={s.subtitle}>Choose the type of account you want to continue with.</Text>
-
-        <Animated.View style={{ transform: [{ scale: landlordScale }], width: '100%' }}>
-          <TouchableOpacity
-            style={[
-              s.roleCard,
-              { marginBottom: 24 },
-              selectedRoleChoice === 'landlord' && s.roleCardSelectedLandlord,
-            ]}
-            onPress={() => handleRoleSelection('landlord')}
-          >
-            <Text style={s.cardIcon}>🏠</Text>
-            <Text style={s.cardTitle}>Continue as Landlord</Text>
-            <Text style={s.cardDesc}>Manage properties, rooms, tenants and rent collection.</Text>
-          </TouchableOpacity>
-        </Animated.View>
-
-        <Animated.View style={{ transform: [{ scale: tenantScale }], width: '100%' }}>
-          <TouchableOpacity
-            style={[
-              s.roleCard,
-              s.roleCardTenant,
-              { marginBottom: 16 },
-              selectedRoleChoice === 'tenant' && s.roleCardSelectedTenant,
-            ]}
-            onPress={() => handleRoleSelection('tenant')}
-          >
-            <Text style={s.cardIcon}>🔑</Text>
-            <Text style={s.cardTitle}>Continue as Tenant</Text>
-            <Text style={s.cardDesc}>Find rooms, pay rent and manage your housing needs.</Text>
-          </TouchableOpacity>
-        </Animated.View>
-
-        <View style={s.infoPill}>
-          <Text style={s.infoPillText}>Next, you will choose whether to continue with phone or email.</Text>
-        </View>
+        <Text style={s.subtitle}>How will you be using the app?</Text>
+        <TouchableOpacity style={s.cardLandlord} onPress={() => { setRole('landlord'); if (!isSignedIn) setScreen('loginChoice'); }}>
+          <Feather name="home" size={34} color={COLORS.emerald} style={s.cardIcon} />
+          <Text style={s.cardTitle}>I'm a Landlord</Text>
+          <Text style={s.cardDesc}>Manage properties and collect rent</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={s.cardTenant} onPress={() => { setRole('tenant'); if (!isSignedIn) setScreen('loginChoice'); }}>
+          <Feather name="key" size={34} color={COLORS.violet} style={s.cardIcon} />
+          <Text style={s.cardTitle}>I'm a Tenant</Text>
+          <Text style={s.cardDesc}>Find rooms and pay rent easily</Text>
+        </TouchableOpacity>
       </View>
     );
   }
 
+  // ==================== LOGIN METHOD CHOICE ====================
   if (screen === 'loginChoice') {
     return (
-      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        <TouchableOpacity style={s.back} onPress={() => { setSelectedLoginMethod(null); setRole(null); setScreen('roleSelect'); }}>
-          <Text style={s.backText}>← Back</Text>
+      <View style={s.container}>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('roleSelect')}>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
         </TouchableOpacity>
-        <View style={s.roleBadge}><Text style={s.roleBadgeText}>{roleLabel}</Text></View>
         <Text style={s.heading}>Choose how to continue</Text>
-        <Text style={s.subtitle}>Login is optional. You can use either phone or email.</Text>
-
-        <Animated.View style={{ width: '100%', transform: [{ scale: phoneChoiceScale }] }}>
-          <TouchableOpacity
-            style={[
-              s.choiceCard,
-              s.phoneChoiceCard,
-              selectedLoginMethod === 'phone' && s.choiceCardSelected,
-            ]}
-            onPress={() => handleLoginChoice('phone')}
-          >
-            <View style={s.choiceHeaderRow}>
-              <View style={s.choiceIconWrap}><Text style={s.choiceIcon}>📱</Text></View>
-              <Text style={s.choiceTitle}>Continue with Phone</Text>
-            </View>
-            <Text style={s.choiceDesc}>Use your mobile number to sign in or create an account.</Text>
-          </TouchableOpacity>
-        </Animated.View>
-
-        <Animated.View style={{ width: '100%', transform: [{ scale: emailChoiceScale }] }}>
-          <TouchableOpacity
-            style={[
-              s.choiceCard,
-              s.emailChoiceCard,
-              selectedLoginMethod === 'email' && s.choiceCardSelected,
-            ]}
-            onPress={() => handleLoginChoice('email')}
-          >
-            <View style={s.choiceHeaderRow}>
-              <View style={s.choiceIconWrap}><Text style={s.choiceIcon}>✉️</Text></View>
-              <Text style={s.choiceTitle}>Continue with Email</Text>
-            </View>
-            <Text style={s.choiceDesc}>Use your email address and password for secure access.</Text>
-          </TouchableOpacity>
-        </Animated.View>
-      </KeyboardAvoidingView>
+        <Text style={s.subtitle}>Phone and email both work — pick whichever's easiest.</Text>
+        <TouchableOpacity style={s.cardLandlord} onPress={() => { setAuthError(''); setEmailError(''); setScreen('signUp'); }}>
+          <Feather name="smartphone" size={30} color={COLORS.emerald} style={s.cardIcon} />
+          <Text style={s.cardTitle}>Continue with Phone</Text>
+          <Text style={s.cardDesc}>We'll text you a one-time code</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={s.cardTenant} onPress={() => { setAuthError(''); setEmailError(''); setScreen('emailSignIn'); }}>
+          <Feather name="mail" size={30} color={COLORS.violet} style={s.cardIcon} />
+          <Text style={s.cardTitle}>Continue with Email</Text>
+          <Text style={s.cardDesc}>Sign in with email and password</Text>
+        </TouchableOpacity>
+      </View>
     );
   }
 
@@ -1372,17 +1606,16 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   if (screen === 'signUp') {
     return (
       <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        <TouchableOpacity style={s.back} onPress={() => setScreen('roleSelect')}>
-          <Text style={s.backText}>← Back</Text>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('loginChoice')}>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
         </TouchableOpacity>
-        <View style={s.roleBadge}><Text style={s.roleBadgeText}>{roleLabel}</Text></View>
-        <Text style={s.heading}>{role === 'landlord' ? '🏠 Landlord Sign Up' : '🔑 Tenant Sign Up'}</Text>
+        <Text style={s.heading}>{role === 'landlord' ? 'Landlord Sign Up' : 'Tenant Sign Up'}</Text>
         <Text style={s.subtitle}>Enter your phone number to get started</Text>
         <View style={s.inputContainer}>
           <Text style={s.inputLabel}>Phone Number</Text>
           <View style={s.phoneRow}>
             <View style={s.flag}><Text style={s.flagText}>🇬🇭 +233</Text></View>
-            <TextInput style={[s.input, s.inputSpaced]} placeholder="XX XXX XXXX" placeholderTextColor="#556677" keyboardType="phone-pad" value={phone} onChangeText={setPhone} maxLength={10} />
+            <TextInput style={[s.input, s.inputSpaced]} placeholder="XX XXX XXXX" placeholderTextColor={COLORS.textMuted} keyboardType="phone-pad" value={phone} onChangeText={setPhone} maxLength={15} />
           </View>
         </View>
         <View nativeID="clerk-captcha" />
@@ -1405,7 +1638,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     return (
       <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <TouchableOpacity style={s.back} onPress={() => setScreen('signUp')}>
-          <Text style={s.backText}>← Back</Text>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
         </TouchableOpacity>
         <Text style={s.heading}>Verify Your Number</Text>
         <Text style={s.subtitle}>We sent a 6-digit code to{'\n'}+233 {phone}</Text>
@@ -1417,14 +1650,11 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
               style={[s.otpBox, digit !== '' && s.otpBoxFilled]}
               value={digit}
               onChangeText={v => handleOtpChange(v, index)}
+              onKeyPress={e => handleOtpKeyPress(e.nativeEvent.key, index)}
               keyboardType="number-pad"
-              maxLength={1}
-              textAlign="center"
               textContentType="oneTimeCode"
-              autoComplete="sms-otp"
-              importantForAutofill="yes"
-              autoCorrect={false}
-              autoCapitalize="none"
+              autoComplete={index === 0 ? 'sms-otp' : 'off'}
+              textAlign="center"
             />
           ))}
         </View>
@@ -1441,63 +1671,107 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     );
   }
 
+  // ==================== EMAIL SIGN UP ====================
   if (screen === 'emailSignUp') {
-    const handleEmailSignUp = async () => {
-      setEmailError('');
-      if (!email || !password) return setEmailError('Please enter your email and password.');
-      if (password.length < 8) return setEmailError('Password must be at least 8 characters.');
-      if (!signUp) return setEmailError('Email sign-up is not available right now.');
-      try {
-        setAuthSubmitting(true);
-        await signUp.create({ emailAddress: email.trim(), password });
-        await signUp.prepareEmailAddressVerification({ strategy: 'email_code' });
-        setScreen(role === 'landlord' ? 'landlordDashboard' : 'completeProfile');
-      } catch (err: any) {
-        setEmailError(err?.errors?.[0]?.message || 'Sign up failed. Please try again.');
-      } finally {
-        setAuthSubmitting(false);
-      }
-    };
     return (
       <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        <TouchableOpacity style={s.back} onPress={() => setScreen('roleSelect')}><Text style={s.backText}>← Back</Text></TouchableOpacity>
-        <Text style={s.heading}>{role === 'landlord' ? '🏠 Landlord Sign Up' : '🔑 Tenant Sign Up'}</Text>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('loginChoice')}>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
+        </TouchableOpacity>
+        <Text style={s.heading}>{role === 'landlord' ? 'Landlord Sign Up' : 'Tenant Sign Up'}</Text>
         <Text style={s.subtitle}>Create your account with email</Text>
-        <View style={s.inputContainer}><Text style={s.inputLabel}>Email Address</Text><TextInput style={s.input} placeholder="your@email.com" placeholderTextColor="#556677" keyboardType="email-address" autoCapitalize="none" value={email} onChangeText={setEmail} /></View>
-        <View style={s.inputContainer}><Text style={s.inputLabel}>Password</Text><TextInput style={s.input} placeholder="Minimum 8 characters" placeholderTextColor="#556677" secureTextEntry value={password} onChangeText={setPassword} /></View>
+        <View style={s.inputContainer}>
+          <Text style={s.inputLabel}>Email Address</Text>
+          <TextInput style={s.input} placeholder="your@email.com" placeholderTextColor={COLORS.textMuted} keyboardType="email-address" autoCapitalize="none" autoCorrect={false} value={email} onChangeText={setEmail} />
+        </View>
+        <View style={s.inputContainer}>
+          <Text style={s.inputLabel}>Password</Text>
+          <TextInput style={s.input} placeholder="Minimum 8 characters" placeholderTextColor={COLORS.textMuted} secureTextEntry value={password} onChangeText={setPassword} />
+        </View>
+        <View nativeID="clerk-captcha" />
         {emailError ? <Text style={s.errorText}>{emailError}</Text> : null}
-        <TouchableOpacity style={[s.button, authSubmitting && s.buttonDisabled]} disabled={authSubmitting} onPress={handleEmailSignUp}>{authSubmitting ? <ActivityIndicator color="#fff" /> : <Text style={s.buttonText}>Create Account →</Text>}</TouchableOpacity>
-        <TouchableOpacity onPress={() => setScreen('emailSignIn')}><Text style={s.resend}>Already have an account? Sign in</Text></TouchableOpacity>
+        <TouchableOpacity
+          style={[s.button, (!email.trim() || password.length < 8 || authSubmitting) && s.buttonDisabled]}
+          disabled={!email.trim() || password.length < 8 || authSubmitting}
+          onPress={handleEmailSignUp}
+        >
+          <Text style={s.buttonText}>{authSubmitting ? 'Sending…' : 'Create Account →'}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => { setEmailError(''); setScreen('emailSignIn'); }}>
+          <Text style={s.resend}>Already have an account? Sign in</Text>
+        </TouchableOpacity>
       </KeyboardAvoidingView>
     );
   }
 
+  // ==================== EMAIL SIGN IN ====================
   if (screen === 'emailSignIn') {
-    const handleEmailSignIn = async () => {
-      setEmailError('');
-      if (!email || !password) return setEmailError('Please enter your email and password.');
-      if (!signIn || !setActive) return setEmailError('Email sign-in is not available right now.');
-      try {
-        setAuthSubmitting(true);
-        const result = await signIn.create({ identifier: email.trim(), password });
-        if (result.status !== 'complete' || !result.createdSessionId) throw new Error('Email verification is required before signing in.');
-        await setActive({ session: result.createdSessionId });
-      } catch (err: any) {
-        setEmailError(err?.errors?.[0]?.message || err.message || 'Sign in failed. Check your email and password.');
-      } finally {
-        setAuthSubmitting(false);
-      }
-    };
     return (
       <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        <TouchableOpacity style={s.back} onPress={() => setScreen('roleSelect')}><Text style={s.backText}>← Back</Text></TouchableOpacity>
-        <View style={s.roleBadge}><Text style={s.roleBadgeText}>{roleLabel}</Text></View>
-        <Text style={s.heading}>Welcome back</Text><Text style={s.subtitle}>Sign in to your CasaPay account</Text>
-        <View style={s.inputContainer}><Text style={s.inputLabel}>Email Address</Text><TextInput style={s.input} placeholder="your@email.com" placeholderTextColor="#556677" keyboardType="email-address" autoCapitalize="none" value={email} onChangeText={setEmail} /></View>
-        <View style={s.inputContainer}><Text style={s.inputLabel}>Password</Text><TextInput style={s.input} placeholder="Your password" placeholderTextColor="#556677" secureTextEntry value={password} onChangeText={setPassword} /></View>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('loginChoice')}>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
+        </TouchableOpacity>
+        <Text style={s.heading}>Welcome back</Text>
+        <Text style={s.subtitle}>Sign in to your Casapay account</Text>
+        <View style={s.inputContainer}>
+          <Text style={s.inputLabel}>Email Address</Text>
+          <TextInput style={s.input} placeholder="your@email.com" placeholderTextColor={COLORS.textMuted} keyboardType="email-address" autoCapitalize="none" autoCorrect={false} value={email} onChangeText={setEmail} />
+        </View>
+        <View style={s.inputContainer}>
+          <Text style={s.inputLabel}>Password</Text>
+          <TextInput style={s.input} placeholder="Your password" placeholderTextColor={COLORS.textMuted} secureTextEntry value={password} onChangeText={setPassword} />
+        </View>
+        <View nativeID="clerk-captcha" />
         {emailError ? <Text style={s.errorText}>{emailError}</Text> : null}
-        <TouchableOpacity style={[s.button, authSubmitting && s.buttonDisabled]} disabled={authSubmitting} onPress={handleEmailSignIn}>{authSubmitting ? <ActivityIndicator color="#fff" /> : <Text style={s.buttonText}>Sign In →</Text>}</TouchableOpacity>
-        <TouchableOpacity onPress={() => setScreen('emailSignUp')}><Text style={s.resend}>Don't have an account? Sign up</Text></TouchableOpacity>
+        <TouchableOpacity
+          style={[s.button, (!email.trim() || !password || authSubmitting) && s.buttonDisabled]}
+          disabled={!email.trim() || !password || authSubmitting}
+          onPress={handleEmailSignIn}
+        >
+          <Text style={s.buttonText}>{authSubmitting ? 'Signing in…' : 'Sign In →'}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => { setEmailError(''); setScreen('emailSignUp'); }}>
+          <Text style={s.resend}>Don't have an account? Sign up</Text>
+        </TouchableOpacity>
+      </KeyboardAvoidingView>
+    );
+  }
+
+  // ==================== EMAIL CODE VERIFICATION ====================
+  if (screen === 'emailVerify') {
+    const otpComplete = otp.every(d => d !== '');
+    return (
+      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('emailSignUp')}>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
+        </TouchableOpacity>
+        <Text style={s.heading}>Verify Your Email</Text>
+        <Text style={s.subtitle}>We sent a 6-digit code to{'\n'}{email}</Text>
+        <View style={s.otpRow}>
+          {otp.map((digit, index) => (
+            <TextInput
+              key={index}
+              ref={ref => { inputs.current[index] = ref; }}
+              style={[s.otpBox, digit !== '' && s.otpBoxFilled]}
+              value={digit}
+              onChangeText={v => handleOtpChange(v, index)}
+              onKeyPress={e => handleOtpKeyPress(e.nativeEvent.key, index)}
+              keyboardType="number-pad"
+              textContentType="oneTimeCode"
+              autoComplete={index === 0 ? 'sms-otp' : 'off'}
+              textAlign="center"
+            />
+          ))}
+        </View>
+        {authError ? <Text style={s.errorText}>{authError}</Text> : null}
+        <TouchableOpacity
+          style={[s.button, (!otpComplete || authSubmitting) && s.buttonDisabled]}
+          disabled={!otpComplete || authSubmitting}
+          onPress={handleVerifyEmailCode}
+        >
+          <Text style={s.buttonText}>{authSubmitting ? 'Verifying…' : 'Verify & Continue →'}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={handleEmailSignUp}><Text style={s.resend}>Didn't receive it? Resend code</Text></TouchableOpacity>
       </KeyboardAvoidingView>
     );
   }
@@ -1506,19 +1780,19 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     return (
       <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <ScrollView style={{ flex: 1, width: '100%' }} contentContainerStyle={{ alignItems: 'center', paddingTop: 60, paddingBottom: 24 }}>
-          <Text style={s.heading}>🔑 Complete Your Profile</Text>
+          <Text style={s.heading}>Complete Your Profile</Text>
           <Text style={s.subtitle}>Landlords use this to confirm who's renting before approving a request</Text>
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Full Name</Text>
-            <TextInput style={s.input} placeholder="e.g. Ama Serwaa" placeholderTextColor="#556677" value={newTenantName} onChangeText={setNewTenantName} autoCorrect={false} />
+            <TextInput style={s.input} placeholder="e.g. Ama Serwaa" placeholderTextColor={COLORS.textMuted} value={newTenantName} onChangeText={setNewTenantName} autoCorrect={false} />
           </View>
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Age</Text>
-            <TextInput style={s.input} placeholder="e.g. 27" placeholderTextColor="#556677" keyboardType="number-pad" value={newTenantAge} onChangeText={setNewTenantAge} />
+            <TextInput style={s.input} placeholder="e.g. 27" placeholderTextColor={COLORS.textMuted} keyboardType="number-pad" value={newTenantAge} onChangeText={setNewTenantAge} />
           </View>
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Occupation</Text>
-            <TextInput style={s.input} placeholder="e.g. Nurse" placeholderTextColor="#556677" value={newTenantOccupation} onChangeText={setNewTenantOccupation} autoCorrect={false} />
+            <TextInput style={s.input} placeholder="e.g. Nurse" placeholderTextColor={COLORS.textMuted} value={newTenantOccupation} onChangeText={setNewTenantOccupation} autoCorrect={false} />
           </View>
           {completeProfileError ? <Text style={s.errorText}>{completeProfileError}</Text> : null}
           <TouchableOpacity
@@ -1537,35 +1811,36 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   }
 
   if (screen === 'editProfile') {
-    const handleLogout = async () => {
-      await handleSignOut();
-    };
     return (
       <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <TouchableOpacity style={s.back} onPress={() => setScreen('tenantDashboard')}>
-          <Text style={s.backText}>← Back</Text>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
         </TouchableOpacity>
         <ScrollView style={{ flex: 1, width: '100%' }} contentContainerStyle={{ alignItems: 'center', paddingTop: 60, paddingBottom: 24 }}>
           <Text style={s.heading}>Edit Profile</Text>
-          <TouchableOpacity onPress={pickProfileImage} style={{ alignSelf: 'center', marginBottom: 24 }}>
-            {profileImage ? (
-              <Image source={{ uri: profileImage }} style={{ width: 90, height: 90, borderRadius: 45, borderWidth: 3, borderColor: '#1D9E75' }} />
-            ) : (
-              <View style={{ width: 90, height: 90, borderRadius: 45, backgroundColor: '#1D9E75', alignItems: 'center', justifyContent: 'center', borderWidth: 3, borderColor: '#25C492' }}>
-                <Text style={{ color: '#fff', fontSize: 32, fontWeight: 'bold' }}>{tenantName?.[0]?.toUpperCase() || '?'}</Text>
-              </View>
-            )}
-            <Text style={{ color: '#1D9E75', fontSize: 13, marginTop: 8, textAlign: 'center' }}>Tap to change photo</Text>
+          <View style={s.inputContainer}>
+            <Text style={s.inputLabel}>Full Name</Text>
+            <TextInput style={s.input} placeholder="e.g. Ama Serwaa" placeholderTextColor={COLORS.textMuted} value={newTenantName} onChangeText={setNewTenantName} autoCorrect={false} />
+          </View>
+          <View style={s.inputContainer}>
+            <Text style={s.inputLabel}>Age</Text>
+            <TextInput style={s.input} placeholder="e.g. 27" placeholderTextColor={COLORS.textMuted} keyboardType="number-pad" value={newTenantAge} onChangeText={setNewTenantAge} />
+          </View>
+          <View style={s.inputContainer}>
+            <Text style={s.inputLabel}>Occupation</Text>
+            <TextInput style={s.input} placeholder="e.g. Nurse" placeholderTextColor={COLORS.textMuted} value={newTenantOccupation} onChangeText={setNewTenantOccupation} autoCorrect={false} />
+          </View>
+          {editProfileError ? <Text style={s.errorText}>{editProfileError}</Text> : null}
+          <TouchableOpacity
+            style={[
+              s.button,
+              (editProfileSaving || !newTenantName.trim() || !(parseInt(newTenantAge, 10) > 0) || !newTenantOccupation.trim()) && s.buttonDisabled,
+            ]}
+            disabled={editProfileSaving || !newTenantName.trim() || !(parseInt(newTenantAge, 10) > 0) || !newTenantOccupation.trim()}
+            onPress={handleUpdateProfile}
+          >
+            <Text style={s.buttonText}>{editProfileSaving ? 'Saving…' : 'Save Changes'}</Text>
           </TouchableOpacity>
-          <View style={s.inputContainer}><Text style={s.inputLabel}>Full Name</Text><TextInput style={s.input} placeholder="e.g. Ama Serwaa" placeholderTextColor="#556677" value={newTenantName} onChangeText={setNewTenantName} autoCorrect={false} /></View>
-          <View style={s.inputContainer}><Text style={s.inputLabel}>Phone Number</Text><TextInput style={s.input} placeholder="e.g. +233 XX XXX XXXX" placeholderTextColor="#556677" keyboardType="phone-pad" value={tenantPhone} onChangeText={setTenantPhone} /></View>
-          <View style={s.inputContainer}><Text style={s.inputLabel}>Age</Text><TextInput style={s.input} placeholder="e.g. 27" placeholderTextColor="#556677" keyboardType="number-pad" value={newTenantAge} onChangeText={setNewTenantAge} /></View>
-          <View style={s.inputContainer}><Text style={s.inputLabel}>Occupation</Text><TextInput style={s.input} placeholder="e.g. Nurse" placeholderTextColor="#556677" value={newTenantOccupation} onChangeText={setNewTenantOccupation} autoCorrect={false} /></View>
-          {completeProfileError ? <Text style={s.errorText}>{completeProfileError}</Text> : null}
-          <TouchableOpacity style={[s.button, completeProfileSaving && s.buttonDisabled]} disabled={completeProfileSaving} onPress={handleUpdateProfile}>
-            <Text style={s.buttonText}>{completeProfileSaving ? 'Saving…' : 'Save Changes'}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity onPress={handleLogout} style={s.logoutButton}><Text style={s.logoutText}>Log Out</Text></TouchableOpacity>
         </ScrollView>
       </KeyboardAvoidingView>
     );
@@ -1574,58 +1849,109 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   // ==================== LANDLORD DASHBOARD ====================
   if (screen === 'landlordDashboard') {
     return (
-      <ScrollView style={{ flex: 1, backgroundColor: '#0A1628' }}>
+      <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }}>
         <View style={s.dashHeader}>
           <View>
-            <Text style={s.dashGreeting}>Good morning 👋</Text>
+            <Text style={s.dashGreeting}>Good morning</Text>
             <Text style={s.dashName}>{landlordName || 'Landlord'}</Text>
           </View>
-          <TouchableOpacity style={s.avatar} onPress={handleSignOut}>
-            <Text style={s.avatarText}>{(landlordName || 'L').charAt(0).toUpperCase()}</Text>
-          </TouchableOpacity>
+          <View style={s.dashHeaderActions}>
+            <TouchableOpacity style={s.bellButton} onPress={() => setScreen('requests')}>
+              <Feather name="bell" size={19} color={COLORS.textSecondary} />
+              {roomRequests.length > 0 ? (
+                <View style={s.bellBadge}>
+                  <Text style={s.bellBadgeText}>{roomRequests.length}</Text>
+                </View>
+              ) : null}
+            </TouchableOpacity>
+            <TouchableOpacity style={s.bellButton} onPress={handleSignOut}>
+              <Feather name="log-out" size={18} color={COLORS.textSecondary} />
+            </TouchableOpacity>
+            <TouchableOpacity onPress={openEditLandlordProfile}>
+              <Avatar label={landlordName || 'L'} colors={[COLORS.emerald, COLORS.emeraldDeep]} photoUrl={landlordPhotoUrl} />
+            </TouchableOpacity>
+          </View>
         </View>
         <View style={s.statsRow}>
           <View style={s.statCard}>
+            <Feather name="home" size={17} color={COLORS.textMuted} />
             <Text style={s.statNumber}>{properties.length}</Text>
             <Text style={s.statLabel}>Properties</Text>
           </View>
           <View style={s.statCard}>
+            <Feather name="grid" size={17} color={COLORS.textMuted} />
             <Text style={s.statNumber}>{landlordRooms.length}</Text>
             <Text style={s.statLabel}>Total Rooms</Text>
           </View>
-          <View style={[s.statCard, { borderColor: '#2ECC71' }]}>
-            <Text style={[s.statNumber, { color: '#2ECC71' }]}>
+          <LinearGradient
+            colors={['rgba(52,211,153,0.16)', COLORS.surface]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 0.4, y: 1 }}
+            style={[s.statCard, { flex: 1.15, borderColor: 'rgba(52,211,153,0.4)' }]}
+          >
+            <Feather name="trending-up" size={17} color={COLORS.emerald} />
+            <Text style={[s.statNumber, { color: COLORS.emerald }]}>
               GH₵ {landlordPayments.reduce((sum, p) => sum + p.amount, 0).toLocaleString()}
             </Text>
             <Text style={s.statLabel}>This Month</Text>
-          </View>
+          </LinearGradient>
         </View>
+
+        <TouchableOpacity
+          style={{ flexDirection: 'row', alignItems: 'center', marginHorizontal: 16, marginBottom: 20, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, borderRadius: 18, padding: 16, gap: 12, ...CARD_SHADOW }}
+          onPress={() => setScreen('withdraw')}
+        >
+          <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: 'rgba(52,211,153,0.14)', alignItems: 'center', justifyContent: 'center' }}>
+            <Feather name="credit-card" size={18} color={COLORS.emerald} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={s.statLabel}>Available Balance</Text>
+            <Text style={[s.statNumber, { fontSize: 18 }]}>GH₵ {availableBalance.toLocaleString()}</Text>
+          </View>
+          <Feather name="chevron-right" size={17} color={COLORS.textMuted} />
+        </TouchableOpacity>
+
         <Text style={s.sectionTitle}>Your Properties</Text>
   
         {landlordLoading ? (
-  <View style={{ alignItems: 'center', padding: 40 }}>
-    <ActivityIndicator size="large" color="#2ECC71" />
-    <Text style={{ color: '#8899AA', marginTop: 12 }}>Loading properties...</Text>
-  </View>) : properties.length === 0 ? (
-  <View style={{ alignItems: 'center', padding: 40 }}>
-    <Text style={{ fontSize: 48, textAlign: 'center' }}>🏠</Text>
-    <Text style={{ color: '#FFFFFF', fontSize: 18, fontWeight: 'bold', marginTop: 16, textAlign: 'center' }}>No properties yet</Text>
-    <Text style={{ color: '#8899AA', textAlign: 'center', marginTop: 8 }}>Tap the button below to add your first property.</Text>
-  </View>) : (
-      properties.map(p => {    const propRooms = landlordRooms.filter(r => r.property_id === p.id);
+          <View style={{ alignItems: 'center', padding: 40 }}>
+            <ActivityIndicator size="large" color={COLORS.emerald} />
+            <Text style={{ color: COLORS.textMuted, marginTop: 12, fontFamily: FONT_BODY_REGULAR }}>Loading properties…</Text>
+          </View>
+        ) : properties.length === 0 ? (
+          <View style={{ alignItems: 'center', padding: 40 }}>
+            <Feather name="home" size={40} color={COLORS.textMuted} />
+            <Text style={{ color: COLORS.text, fontSize: 16, marginTop: 16, textAlign: 'center', fontFamily: FONT_DISPLAY }}>No properties yet</Text>
+            <Text style={{ color: COLORS.textMuted, textAlign: 'center', marginTop: 8, fontFamily: FONT_BODY_REGULAR }}>Tap the button below to add your first property.</Text>
+          </View>
+        ) : (
+          properties.map(p => {
+            const propRooms = landlordRooms.filter(r => r.property_id === p.id);
             const occupied = propRooms.filter(r => r.is_occupied).length;
-            const paidRoomIds = new Set(landlordPayments.map(pay => pay.room_id));
-            const paidCount = propRooms.filter(r => r.is_occupied && paidRoomIds.has(r.id)).length;
+            const paidCount = propRooms.filter(r => r.is_occupied && paidAmountForRoom(r.id) >= r.rent_amount).length;
+            const pendingCount = roomRequests.filter(rq => propRooms.some(r => r.id === rq.room_id)).length;
+            const overdueCount = propRooms.filter(r => {
+              if (!r.is_occupied || paidAmountForRoom(r.id) >= r.rent_amount) return false;
+              const occupant = roomTenants.find(t => t.room_id === r.id);
+              if (!occupant) return false;
+              const paidMonths = paidMonthsAtOrAboveRent(landlordPaymentHistory.filter(pay => pay.room_id === r.id), r.rent_amount);
+              return computeOverdueMonths(paidMonths, occupant.room_assigned_at) > 1;
+            }).length;
             return (
               <TouchableOpacity key={p.id} style={s.propertyCard} onPress={() => openPropertyDetail(p)}>
-                {p.photo_url ? (
-                  <Image source={{ uri: p.photo_url }} style={s.propertyThumb} />
+                {p.photo_url && !brokenImageIds.has(p.id) ? (
+                  <Image source={{ uri: p.photo_url }} style={s.propertyThumb} onError={() => markImageBroken(p.id)} />
                 ) : (
-                  <View style={s.propertyThumbPlaceholder}><Text style={s.propertyThumbPlaceholderIcon}>🏠</Text></View>
+                  <LinearGradient colors={[COLORS.surface3, COLORS.surface2]} start={{ x: 0, y: 0 }} end={{ x: 0.7, y: 1 }} style={s.propertyThumbPlaceholder}>
+                    <Feather name="home" size={22} color="rgba(245,247,250,0.85)" />
+                  </LinearGradient>
                 )}
                 <View style={s.propertyInfo}>
                   <Text style={s.propertyName}>{p.name}</Text>
-                  <Text style={s.propertyLocation}>📍 {p.location}</Text>
+                  <View style={s.iconRow}>
+                    <Feather name="map-pin" size={11} color={COLORS.textMuted} />
+                    <Text style={s.propertyLocation}>{p.location}</Text>
+                  </View>
                   <View style={s.occupancyRow}>
                     <View style={s.occupancyBar}>
                       <View style={[s.occupancyFill, { width: `${propRooms.length ? (occupied / propRooms.length) * 100 : 0}%` as any }]} />
@@ -1633,18 +1959,209 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
                     <Text style={s.occupancyText}>{occupied}/{propRooms.length}</Text>
                   </View>
                   {occupied > 0 ? (
-                    <Text style={s.collectionText}>💰 {paidCount}/{occupied} paid this month</Text>
+                    <View style={s.iconRow}>
+                      <Feather name="trending-up" size={11} color={COLORS.emerald} />
+                      <Text style={s.collectionText}>{paidCount}/{occupied} paid this month</Text>
+                    </View>
                   ) : null}
+                  <View style={s.propertyBadgeRow}>
+                    {pendingCount > 0 ? (
+                      <View style={[s.pill, { backgroundColor: 'rgba(167,139,250,0.14)' }]}>
+                        <Feather name="bell" size={10} color={COLORS.violet} />
+                        <Text style={s.propertyBadgePending}>{pendingCount} request{pendingCount > 1 ? 's' : ''}</Text>
+                      </View>
+                    ) : null}
+                    {overdueCount > 0 ? (
+                      <View style={[s.pill, { backgroundColor: 'rgba(239,90,90,0.14)' }]}>
+                        <Feather name="alert-triangle" size={10} color={COLORS.red} />
+                        <Text style={s.propertyBadgeOverdue}>{overdueCount} overdue</Text>
+                      </View>
+                    ) : null}
+                  </View>
                 </View>
-                <Text style={s.arrow}>›</Text>
+                <Feather name="chevron-right" size={17} color={COLORS.textMuted} style={{ marginTop: 6 }} />
               </TouchableOpacity>
             );
           })
         )}
         <TouchableOpacity style={s.addButton} onPress={() => setScreen('addProperty')}>
-          <Text style={s.addButtonText}>+ Add Property</Text>
+          <Feather name="plus" size={16} color={COLORS.emerald} />
+          <Text style={s.addButtonText}>Add Property</Text>
         </TouchableOpacity>
       </ScrollView>
+    );
+  }
+
+  if (screen === 'editLandlordProfile') {
+    return (
+      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('landlordDashboard')}>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
+        </TouchableOpacity>
+        <ScrollView style={{ flex: 1, width: '100%' }} contentContainerStyle={{ alignItems: 'center', paddingTop: 60, paddingBottom: 24 }}>
+          <Text style={s.heading}>Edit Profile</Text>
+
+          <TouchableOpacity style={s.photoPicker} onPress={handlePickPhotoForLandlord} disabled={photoUploading}>
+            {editLandlordPhotoUri ? (
+              <Image source={{ uri: editLandlordPhotoUri }} style={s.photoPickerPreview} />
+            ) : (
+              <Feather name="camera" size={28} color={COLORS.textSecondary} style={s.photoPickerIcon} />
+            )}
+            <Text style={s.photoPickerText}>
+              {photoUploading ? 'Uploading…' : editLandlordPhotoUri ? 'Change Photo' : 'Add Photo'}
+            </Text>
+          </TouchableOpacity>
+
+          <View style={s.inputContainer}>
+            <Text style={s.inputLabel}>Full Name</Text>
+            <TextInput style={s.input} placeholder="e.g. Kwame Mensah" placeholderTextColor={COLORS.textMuted} value={editLandlordName} onChangeText={setEditLandlordName} autoCorrect={false} />
+          </View>
+
+          {editLandlordError ? <Text style={s.errorText}>{editLandlordError}</Text> : null}
+          <TouchableOpacity
+            style={[s.button, (editLandlordSaving || photoUploading || !editLandlordName.trim()) && s.buttonDisabled]}
+            disabled={editLandlordSaving || photoUploading || !editLandlordName.trim()}
+            onPress={handleUpdateLandlordProfile}
+          >
+            <Text style={s.buttonText}>{editLandlordSaving ? 'Saving…' : 'Save Changes'}</Text>
+          </TouchableOpacity>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    );
+  }
+
+  if (screen === 'requests') {
+    return (
+      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('landlordDashboard')}>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
+        </TouchableOpacity>
+        <ScrollView style={{ flex: 1, width: '100%' }} contentContainerStyle={{ paddingTop: 60, paddingBottom: 40, paddingHorizontal: 16 }}>
+          <Text style={[s.heading, { alignSelf: 'center' }]}>Room Requests</Text>
+          {roomRequests.length === 0 ? (
+            <Text style={s.historyEmptyText}>No pending requests right now.</Text>
+          ) : (
+            roomRequests.map(rq => {
+              const room = landlordRooms.find(r => r.id === rq.room_id);
+              const property = room ? properties.find(p => p.id === room.property_id) : undefined;
+              return (
+                <View key={rq.id} style={s.requestCard}>
+                  <Text style={s.requestCardRoom}>
+                    {room ? `${room.unit_type ?? 'Unit'} ${room.room_number}` : 'Unknown room'} — {property?.name ?? 'Unknown property'}
+                  </Text>
+                  <View style={s.iconRow}>
+                    <Feather name="user-plus" size={12} color={COLORS.textSecondary} />
+                    <Text style={s.requestText}>
+                      {rq.tenants?.full_name ?? rq.tenant_name} · {rq.tenants?.phone ?? rq.tenant_phone}
+                    </Text>
+                  </View>
+                  <Text style={s.requestSubText}>
+                    {rq.tenants?.age ? `${rq.tenants.age} yrs old` : 'Age not set'} · {rq.tenants?.occupation ?? 'Occupation not set'}
+                  </Text>
+                  <View style={s.roomEditActions}>
+                    <TouchableOpacity style={s.roomEditSaveBtn} onPress={() => handleApproveRequestGlobal(rq)} disabled={requestActionId === rq.id}>
+                      {requestActionId === rq.id ? <Text style={s.roomEditSaveBtnText}>…</Text> : (
+                        <>
+                          <Feather name="check" size={13} color="#06251C" />
+                          <Text style={s.roomEditSaveBtnText}>Approve</Text>
+                        </>
+                      )}
+                    </TouchableOpacity>
+                    <TouchableOpacity style={s.roomEditDeleteBtn} onPress={() => handleDeclineRequestGlobal(rq)} disabled={requestActionId === rq.id}>
+                      <Feather name="x" size={13} color={COLORS.textSecondary} />
+                      <Text style={s.roomEditDeleteBtnText}>Decline</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              );
+            })
+          )}
+        </ScrollView>
+      </KeyboardAvoidingView>
+    );
+  }
+
+  if (screen === 'withdraw') {
+    return (
+      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('landlordDashboard')}>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
+        </TouchableOpacity>
+        <ScrollView style={{ flex: 1, width: '100%' }} contentContainerStyle={{ paddingTop: 60, paddingBottom: 40, paddingHorizontal: 16 }}>
+          <Text style={[s.heading, { alignSelf: 'center' }]}>Withdraw Funds</Text>
+
+          {withdrawLoading ? (
+            <ActivityIndicator color={COLORS.emerald} style={{ marginTop: 20 }} />
+          ) : (
+            <>
+              <View style={{ backgroundColor: COLORS.surface, borderWidth: 1, borderColor: 'rgba(52,211,153,0.35)', borderRadius: 22, padding: 20, marginBottom: 20 }}>
+                <Text style={s.paymentLabel}>Available Balance</Text>
+                <Text style={s.paymentAmount}>GH₵ {availableBalance.toLocaleString()}</Text>
+                <Text style={s.paymentRoom}>After CasaPay's {Math.round(PLATFORM_FEE_PERCENT * 100)}% platform fee on mobile money payments collected</Text>
+              </View>
+
+              <View style={s.inputContainer}>
+                <Text style={s.inputLabel}>Amount to Withdraw</Text>
+                <TextInput
+                  style={s.input}
+                  placeholder={`Up to GH₵${availableBalance}`}
+                  placeholderTextColor={COLORS.textMuted}
+                  keyboardType="decimal-pad"
+                  value={withdrawAmount}
+                  onChangeText={setWithdrawAmount}
+                  editable={!withdrawSubmitting}
+                />
+              </View>
+              <View style={s.inputContainer}>
+                <Text style={s.inputLabel}>MoMo Number to Receive</Text>
+                <View style={s.phoneRow}>
+                  <View style={s.flag}><Text style={s.flagText}>🇬🇭 +233</Text></View>
+                  <TextInput
+                    style={[s.input, s.inputSpaced]}
+                    placeholder="XX XXX XXXX"
+                    placeholderTextColor={COLORS.textMuted}
+                    keyboardType="phone-pad"
+                    maxLength={10}
+                    value={withdrawMomoNumber}
+                    onChangeText={setWithdrawMomoNumber}
+                    editable={!withdrawSubmitting}
+                  />
+                </View>
+              </View>
+              {withdrawError ? <Text style={s.errorText}>{withdrawError}</Text> : null}
+              <TouchableOpacity
+                style={[s.button, (withdrawSubmitting || availableBalance <= 0) && s.buttonDisabled]}
+                onPress={handleRequestWithdrawal}
+                disabled={withdrawSubmitting || availableBalance <= 0}
+              >
+                <Text style={s.buttonText}>{withdrawSubmitting ? 'Submitting…' : 'Request Withdrawal'}</Text>
+              </TouchableOpacity>
+
+              <Text style={[s.sectionTitle, { paddingHorizontal: 0, marginTop: 28 }]}>History</Text>
+              {landlordWithdrawals.length === 0 ? (
+                <Text style={s.historyEmptyText}>No withdrawal requests yet.</Text>
+              ) : (
+                <View style={s.historyList}>
+                  {landlordWithdrawals.map(w => (
+                    <View key={w.id} style={s.historyRow}>
+                      <Text style={s.historyRowMonth}>{new Date(w.requested_at).toLocaleDateString()}</Text>
+                      <Text style={s.historyRowAmount}>GH₵ {w.amount}</Text>
+                      <Text
+                        style={[
+                          s.historyStatus,
+                          w.status === 'paid' ? s.historyStatusPaid : w.status === 'declined' ? s.historyStatusFailed : s.historyStatusPending,
+                        ]}
+                      >
+                        {w.status}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              )}
+            </>
+          )}
+        </ScrollView>
+      </KeyboardAvoidingView>
     );
   }
 
@@ -1652,7 +2169,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     return (
       <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <TouchableOpacity style={s.back} onPress={() => setScreen('landlordDashboard')}>
-          <Text style={s.backText}>← Back</Text>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
         </TouchableOpacity>
         <ScrollView style={{ flex: 1, width: '100%' }} contentContainerStyle={{ alignItems: 'center', paddingTop: 60, paddingBottom: 24 }}>
           <Text style={s.heading}>Add Property</Text>
@@ -1662,7 +2179,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
             {newPropertyPhotoUri ? (
               <Image source={{ uri: newPropertyPhotoUri }} style={s.photoPickerPreview} />
             ) : (
-              <Text style={s.photoPickerIcon}>📷</Text>
+              <Feather name="camera" size={28} color={COLORS.textSecondary} style={s.photoPickerIcon} />
             )}
             <Text style={s.photoPickerText}>
               {photoUploading ? 'Uploading…' : newPropertyPhotoUri ? 'Change Photo' : 'Add Photo'}
@@ -1671,11 +2188,11 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
 
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Property Name</Text>
-            <TextInput style={s.input} placeholder="e.g. Sunshine Hostel" placeholderTextColor="#556677" value={newPropertyName} onChangeText={setNewPropertyName} autoCorrect={false} />
+            <TextInput style={s.input} placeholder="e.g. Sunshine Hostel" placeholderTextColor={COLORS.textMuted} value={newPropertyName} onChangeText={setNewPropertyName} autoCorrect={false} />
           </View>
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Location</Text>
-            <TextInput style={s.input} placeholder="e.g. East Legon, Accra" placeholderTextColor="#556677" value={newPropertyLocation} onChangeText={setNewPropertyLocation} autoCorrect={false} />
+            <TextInput style={s.input} placeholder="e.g. East Legon, Accra" placeholderTextColor={COLORS.textMuted} value={newPropertyLocation} onChangeText={setNewPropertyLocation} autoCorrect={false} />
           </View>
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Unit Type</Text>
@@ -1693,11 +2210,11 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
           </View>
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Number of Units</Text>
-            <TextInput style={s.input} placeholder="e.g. 4" placeholderTextColor="#556677" keyboardType="number-pad" value={newPropertyRoomCount} onChangeText={setNewPropertyRoomCount} />
+            <TextInput style={s.input} placeholder="e.g. 4" placeholderTextColor={COLORS.textMuted} keyboardType="number-pad" value={newPropertyRoomCount} onChangeText={setNewPropertyRoomCount} />
           </View>
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Rent per Unit (GH₵ / month)</Text>
-            <TextInput style={s.input} placeholder="e.g. 800" placeholderTextColor="#556677" keyboardType="decimal-pad" value={newPropertyRent} onChangeText={setNewPropertyRent} />
+            <TextInput style={s.input} placeholder="e.g. 800" placeholderTextColor={COLORS.textMuted} keyboardType="decimal-pad" value={newPropertyRent} onChangeText={setNewPropertyRent} />
           </View>
           {addPropertyError ? <Text style={s.errorText}>{addPropertyError}</Text> : null}
           <TouchableOpacity
@@ -1731,7 +2248,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     return (
       <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <TouchableOpacity style={s.back} onPress={() => setScreen('landlordDashboard')}>
-          <Text style={s.backText}>← Back</Text>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
         </TouchableOpacity>
         <ScrollView style={{ flex: 1, width: '100%' }} contentContainerStyle={{ alignItems: 'center', paddingTop: 60, paddingBottom: 40 }}>
           <Text style={s.heading}>Edit Property</Text>
@@ -1740,18 +2257,18 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
             {editPropertyPhotoUri ? (
               <Image source={{ uri: editPropertyPhotoUri }} style={s.photoPickerPreview} />
             ) : (
-              <Text style={s.photoPickerIcon}>📷</Text>
+              <Feather name="camera" size={28} color={COLORS.textSecondary} style={s.photoPickerIcon} />
             )}
             <Text style={s.photoPickerText}>{photoUploading ? 'Uploading…' : 'Change Photo'}</Text>
           </TouchableOpacity>
 
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Property Name</Text>
-            <TextInput style={s.input} placeholderTextColor="#556677" value={editPropertyName} onChangeText={setEditPropertyName} autoCorrect={false} />
+            <TextInput style={s.input} placeholderTextColor={COLORS.textMuted} value={editPropertyName} onChangeText={setEditPropertyName} autoCorrect={false} />
           </View>
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Location</Text>
-            <TextInput style={s.input} placeholderTextColor="#556677" value={editPropertyLocation} onChangeText={setEditPropertyLocation} autoCorrect={false} />
+            <TextInput style={s.input} placeholderTextColor={COLORS.textMuted} value={editPropertyLocation} onChangeText={setEditPropertyLocation} autoCorrect={false} />
           </View>
           {editPropertyError ? <Text style={s.errorText}>{editPropertyError}</Text> : null}
           <TouchableOpacity
@@ -1784,7 +2301,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
                   value={room.room_number}
                   onChangeText={v => updateEditRoomField(room.id, 'room_number', v)}
                   placeholder="No."
-                  placeholderTextColor="#556677"
+                  placeholderTextColor={COLORS.textMuted}
                   autoCorrect={false}
                 />
                 <TextInput
@@ -1793,26 +2310,50 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
                   onChangeText={v => updateEditRoomField(room.id, 'rent_amount', v)}
                   keyboardType="decimal-pad"
                   placeholder="Rent"
-                  placeholderTextColor="#556677"
+                  placeholderTextColor={COLORS.textMuted}
                 />
               </View>
 
               {room.is_occupied && occupant ? (
-                <Text style={s.roomTenantInfo}>🧑 {occupant.full_name} · {occupant.phone}</Text>
+                <View style={s.iconRow}>
+                  <Feather name="user" size={12} color={COLORS.textSecondary} />
+                  <Text style={s.roomTenantInfo}>{occupant.full_name} · {occupant.phone}</Text>
+                </View>
+              ) : null}
+
+              {room.is_occupied && occupant && paidAmountForRoom(room.id) < room.rent_amount && computeOverdueMonths(
+                paidMonthsAtOrAboveRent(landlordPaymentHistory.filter(p => p.room_id === room.id), room.rent_amount),
+                occupant.room_assigned_at
+              ) > 1 ? (
+                <View style={s.iconRow}>
+                  <Feather name="alert-triangle" size={12} color={COLORS.red} />
+                  <Text style={s.overdueBadge}>
+                    Overdue by {computeOverdueMonths(
+                      paidMonthsAtOrAboveRent(landlordPaymentHistory.filter(p => p.room_id === room.id), room.rent_amount),
+                      occupant.room_assigned_at
+                    )} months
+                  </Text>
+                </View>
               ) : null}
 
               {room.is_occupied && occupant ? (
-                landlordPayments.some(p => p.room_id === room.id) ? (
-                  <Text style={s.paidBadge}>✅ Paid (this month)</Text>
+                paidAmountForRoom(room.id) >= room.rent_amount ? (
+                  <View style={s.iconRow}>
+                    <Feather name="check-circle" size={12} color={COLORS.emerald} />
+                    <Text style={s.paidBadge}>Paid (this month)</Text>
+                  </View>
                 ) : logPaymentRoomId === room.id ? (
                   <View style={s.logPaymentForm}>
+                    {paidAmountForRoom(room.id) > 0 ? (
+                      <Text style={s.roomTenantInfo}>GH₵ {paidAmountForRoom(room.id)} of GH₵ {room.rent_amount} paid so far</Text>
+                    ) : null}
                     <TextInput
                       style={s.roomEditInput}
                       value={logPaymentAmount}
                       onChangeText={setLogPaymentAmount}
                       keyboardType="decimal-pad"
                       placeholder="Amount"
-                      placeholderTextColor="#556677"
+                      placeholderTextColor={COLORS.textMuted}
                     />
                     <View style={s.methodRow}>
                       {(['Cash', 'Mobile Money', 'Bank Transfer'] as const).map(method => (
@@ -1829,7 +2370,11 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
                       <TouchableOpacity
                         style={s.roomEditSaveBtn}
                         onPress={() => handleLogPayment(room)}
-                        disabled={logPaymentSaving || !(parseFloat(logPaymentAmount) > 0)}
+                        disabled={
+                          logPaymentSaving ||
+                          !(parseFloat(logPaymentAmount) > 0) ||
+                          parseFloat(logPaymentAmount) > room.rent_amount - paidAmountForRoom(room.id)
+                        }
                       >
                         <Text style={s.roomEditSaveBtnText}>{logPaymentSaving ? 'Saving…' : 'Confirm'}</Text>
                       </TouchableOpacity>
@@ -1841,28 +2386,71 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
                 ) : (
                   <TouchableOpacity
                     style={s.logPaymentBtn}
-                    onPress={() => { setLogPaymentRoomId(room.id); setLogPaymentAmount(String(room.rent_amount)); setLogPaymentMethod('Mobile Money'); }}
+                    onPress={() => { setLogPaymentRoomId(room.id); setLogPaymentAmount(String(room.rent_amount - paidAmountForRoom(room.id))); setLogPaymentMethod('Mobile Money'); }}
                   >
+                    <Feather name="credit-card" size={13} color="#06251C" />
                     <Text style={s.logPaymentBtnText}>Log Payment</Text>
                   </TouchableOpacity>
                 )
+              ) : null}
+
+              {room.is_occupied && occupant ? (
+                <TouchableOpacity
+                  style={s.historyToggleBtn}
+                  onPress={() => setExpandedHistoryRoomIds(prev => {
+                    const next = new Set(prev);
+                    if (next.has(room.id)) next.delete(room.id); else next.add(room.id);
+                    return next;
+                  })}
+                >
+                  <Feather name="clock" size={12} color={COLORS.textSecondary} />
+                  <Text style={s.historyToggleBtnText}>Payment History</Text>
+                  <Feather name={expandedHistoryRoomIds.has(room.id) ? 'chevron-up' : 'chevron-down'} size={13} color={COLORS.textMuted} />
+                </TouchableOpacity>
+              ) : null}
+              {expandedHistoryRoomIds.has(room.id) ? (
+                <View style={s.historyList}>
+                  {landlordPaymentHistory.filter(p => p.room_id === room.id).length === 0 ? (
+                    <Text style={s.historyEmptyText}>No payments recorded yet.</Text>
+                  ) : (
+                    landlordPaymentHistory
+                      .filter(p => p.room_id === room.id)
+                      .sort((a, b) => b.paid_for_month.localeCompare(a.paid_for_month))
+                      .map(p => (
+                        <View key={p.id} style={s.historyRow}>
+                          <Text style={s.historyRowMonth}>{p.paid_for_month.slice(0, 7)}</Text>
+                          <Text style={s.historyRowAmount}>GH₵ {p.amount}</Text>
+                          <Text style={s.historyRowMethod}>{p.method}</Text>
+                        </View>
+                      ))
+                  )}
+                </View>
               ) : null}
 
               {!room.is_occupied && roomRequests.filter(rq => rq.room_id === room.id).length > 0 ? (
                 <View style={s.requestsList}>
                   {roomRequests.filter(rq => rq.room_id === room.id).map(rq => (
                     <View key={rq.id} style={s.requestRow}>
-                      <Text style={s.requestText}>
-                        📩 {rq.tenants?.full_name ?? rq.tenant_name} · {rq.tenants?.phone ?? rq.tenant_phone}
-                      </Text>
+                      <View style={s.iconRow}>
+                        <Feather name="user-plus" size={12} color={COLORS.textSecondary} />
+                        <Text style={s.requestText}>
+                          {rq.tenants?.full_name ?? rq.tenant_name} · {rq.tenants?.phone ?? rq.tenant_phone}
+                        </Text>
+                      </View>
                       <Text style={s.requestSubText}>
                         {rq.tenants?.age ? `${rq.tenants.age} yrs old` : 'Age not set'} · {rq.tenants?.occupation ?? 'Occupation not set'}
                       </Text>
                       <View style={s.roomEditActions}>
                         <TouchableOpacity style={s.roomEditSaveBtn} onPress={() => handleApproveRequest(rq)} disabled={requestActionId === rq.id}>
-                          <Text style={s.roomEditSaveBtnText}>{requestActionId === rq.id ? '…' : 'Approve'}</Text>
+                          {requestActionId === rq.id ? <Text style={s.roomEditSaveBtnText}>…</Text> : (
+                            <>
+                              <Feather name="check" size={13} color="#06251C" />
+                              <Text style={s.roomEditSaveBtnText}>Approve</Text>
+                            </>
+                          )}
                         </TouchableOpacity>
                         <TouchableOpacity style={s.roomEditDeleteBtn} onPress={() => handleDeclineRequest(rq)} disabled={requestActionId === rq.id}>
+                          <Feather name="x" size={13} color={COLORS.textSecondary} />
                           <Text style={s.roomEditDeleteBtnText}>Decline</Text>
                         </TouchableOpacity>
                       </View>
@@ -1883,11 +2471,23 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
                     </TouchableOpacity>
                   </View>
                 </View>
+              ) : confirmVacateRoomId === room.id ? (
+                <View>
+                  <Text style={s.confirmDeleteText}>End tenancy for {occupant?.full_name ?? 'this tenant'}? They'll be free to request a new room.</Text>
+                  <View style={s.roomEditActions}>
+                    <TouchableOpacity style={s.roomEditSaveBtn} onPress={() => setConfirmVacateRoomId(null)}>
+                      <Text style={s.roomEditSaveBtnText}>Cancel</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={s.roomEditDeleteBtn} onPress={() => handleVacateRoom(room)} disabled={savingRoomId === room.id}>
+                      <Text style={s.roomEditDeleteBtnText}>{savingRoomId === room.id ? '…' : 'Confirm Vacate'}</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
               ) : (
                 <View style={s.roomEditActions}>
                   <TouchableOpacity
                     style={[s.roomEditToggle, room.is_occupied && s.roomEditToggleTaken]}
-                    onPress={() => toggleEditRoomOccupied(room.id)}
+                    onPress={() => (room.is_occupied && occupant ? setConfirmVacateRoomId(room.id) : toggleEditRoomOccupied(room.id))}
                   >
                     <Text style={[s.roomEditToggleText, room.is_occupied && s.roomEditToggleTextTaken]}>
                       {room.is_occupied ? 'Taken' : 'Available'}
@@ -1918,8 +2518,8 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
               ))}
             </View>
             <View style={s.roomEditFields}>
-              <TextInput style={s.roomEditInput} value={newRoomNumber} onChangeText={setNewRoomNumber} placeholder="No." placeholderTextColor="#556677" autoCorrect={false} />
-              <TextInput style={s.roomEditInput} value={newRoomRent} onChangeText={setNewRoomRent} keyboardType="decimal-pad" placeholder="Rent" placeholderTextColor="#556677" />
+              <TextInput style={s.roomEditInput} value={newRoomNumber} onChangeText={setNewRoomNumber} placeholder="No." placeholderTextColor={COLORS.textMuted} autoCorrect={false} />
+              <TextInput style={s.roomEditInput} value={newRoomRent} onChangeText={setNewRoomRent} keyboardType="decimal-pad" placeholder="Rent" placeholderTextColor={COLORS.textMuted} />
             </View>
             <TouchableOpacity
               style={[s.addRoomBtn, (addingRoom || !newRoomNumber.trim() || !(parseFloat(newRoomRent) > 0)) && s.buttonDisabled]}
@@ -1938,84 +2538,262 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   if (screen === 'tenantDashboard') {
     
     return (
-      <ScrollView style={{ flex: 1, backgroundColor: '#0A1628' }}>
+      <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }}>
         <View style={s.dashHeader}>
           <View>
-            <Text style={s.dashGreeting}>Good morning 👋</Text>
+            <Text style={s.dashGreeting}>Good morning</Text>
             <Text style={s.dashName}>{tenantName || 'Tenant'}</Text>
+            <TouchableOpacity onPress={openEditProfile} style={s.iconRow}>
+              <Feather name="edit-2" size={11} color={COLORS.emerald} />
+              <Text style={s.editProfileLink}>Edit Profile</Text>
+            </TouchableOpacity>
           </View>
-          <TouchableOpacity style={[s.avatar, { backgroundColor: '#3498DB' }]} onPress={openEditProfile}>
-            <Text style={s.avatarText}>{(tenantName || 'T').charAt(0).toUpperCase()}</Text>
-          </TouchableOpacity>
+          <View style={s.dashHeaderActions}>
+            <TouchableOpacity style={s.bellButton} onPress={handleSignOut}>
+              <Feather name="log-out" size={18} color={COLORS.textSecondary} />
+            </TouchableOpacity>
+            <Avatar label={tenantName || 'T'} colors={[COLORS.violet, COLORS.violetDeep]} />
+          </View>
         </View>
         {tenantRoomLoading ? (
-          <ActivityIndicator color="#3498DB" style={{ marginTop: 20 }} />
+          <ActivityIndicator color={COLORS.violet} style={{ marginTop: 20 }} />
         ) : tenantRoomInfo ? (
-          <View style={s.rentCard}>
+          <LinearGradient
+            colors={tenantOverdueMonths > 1 ? ['rgba(239,90,90,0.14)', COLORS.surface] : tenantRoomPaid ? ['rgba(52,211,153,0.16)', COLORS.surface] : [COLORS.surface, COLORS.surface]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 0.5, y: 1 }}
+            style={[s.rentCard, tenantOverdueMonths > 1 && { borderColor: 'rgba(239,90,90,0.35)' }]}
+          >
             <View style={s.rentCardTop}>
-              <Text style={s.rentCardLabel}>{tenantRoomPaid ? 'Rent Status' : 'Rent Due'}</Text>
-              {!tenantRoomPaid ? <Text style={s.rentCardDate}>This month</Text> : null}
+              {tenantOverdueMonths > 1 ? (
+                <View style={s.iconRow}>
+                  <Feather name="alert-triangle" size={12} color={COLORS.red} />
+                  <Text style={[s.rentCardLabel, { color: COLORS.red }]}>Overdue by {tenantOverdueMonths} months</Text>
+                </View>
+              ) : (
+                <Text style={s.rentCardLabel}>
+                  {tenantRoomPaid ? 'Rent Status' : tenantPaidThisMonth > 0 ? 'Partially Paid' : 'Rent Due'}
+                </Text>
+              )}
+              {!tenantRoomPaid && tenantOverdueMonths <= 1 ? <Text style={s.rentCardDate}>This month</Text> : null}
             </View>
-            <Text style={s.rentCardAmount}>GH₵ {tenantRoomInfo.rent_amount}</Text>
+            <Text style={s.rentCardAmount}>
+              GH₵ {tenantRoomPaid ? tenantRoomInfo.rent_amount : Math.max(0, tenantRoomInfo.rent_amount - tenantPaidThisMonth)}
+            </Text>
+            {!tenantRoomPaid && tenantPaidThisMonth > 0 ? (
+              <Text style={s.rentCardRoom}>of GH₵ {tenantRoomInfo.rent_amount} rent — GH₵ {tenantPaidThisMonth} paid so far</Text>
+            ) : null}
             <Text style={s.rentCardRoom}>{tenantRoomInfo.unit_type ?? 'Unit'} {tenantRoomInfo.room_number} — {tenantRoomInfo.property_name}</Text>
             {tenantRoomPaid ? (
-              <Text style={s.paidBadge}>✅ Paid this month</Text>
+              <View style={s.iconRow}>
+                <Feather name="check-circle" size={13} color={COLORS.emerald} />
+                <Text style={s.paidBadge}>Paid this month</Text>
+              </View>
             ) : (
-              <TouchableOpacity style={s.payButton} onPress={() => setScreen('payment')}>
-                <Text style={s.payButtonText}>💳 Pay Rent Now</Text>
-              </TouchableOpacity>
+              <>
+                <TouchableOpacity
+                  style={s.payButton}
+                  onPress={() => {
+                    const remaining = Math.max(0, tenantRoomInfo.rent_amount - tenantPaidThisMonth);
+                    setMomoProvider('MTN');
+                    setMomoNumber('');
+                    setPaymentAmount(String(remaining));
+                    setPaymentError('');
+                    setPaymentSuccess(false);
+                    setPaymentConfirmed(false);
+                    setPaymentId(null);
+                    setOtpRequired(false);
+                    setOtpCode('');
+                    setScreen('payment');
+                  }}
+                >
+                  <Feather name="credit-card" size={16} color="#06251C" />
+                  <Text style={s.payButtonText}>
+                    Pay {tenantPaidThisMonth > 0 ? 'Remaining' : 'Rent'} — GH₵ {Math.max(0, tenantRoomInfo.rent_amount - tenantPaidThisMonth)}
+                  </Text>
+                </TouchableOpacity>
+              </>
             )}
-          </View>
+          </LinearGradient>
         ) : (
           <View style={s.rentCard}>
             <Text style={s.rentCardLabel}>No room yet</Text>
-            <Text style={s.rentCardRoom}>Request an available room below to get started.</Text>
+            <Text style={s.rentCardRoom}>Browse available rooms to get started.</Text>
+            <TouchableOpacity style={s.payButton} onPress={() => setScreen('browseRooms')}>
+              <Feather name="search" size={15} color="#06251C" />
+              <Text style={s.payButtonText}>Browse Available Rooms</Text>
+            </TouchableOpacity>
           </View>
         )}
-        <Text style={s.sectionTitle}>Available Units</Text>
+        <Text style={s.sectionTitle}>Properties Near You</Text>
+        <Text style={[s.propertyLocation, { paddingHorizontal: 16, marginTop: -8, marginBottom: 12 }]}>Based on your area</Text>
         {tenantLoading ? (
-          <View style={{ alignItems: 'center', padding: 40 }}>
-            <ActivityIndicator size="large" color="#3498DB" />
-            <Text style={{ color: '#8899AA', marginTop: 12 }}>Loading rooms...</Text>
-          </View>
-        ) : tenantRooms.length === 0 ? (
-          <View style={{ alignItems: 'center', padding: 40 }}>
-            <Text style={{ fontSize: 48, textAlign: 'center' }}>🔑</Text>
-            <Text style={{ color: '#FFFFFF', fontSize: 18, fontWeight: 'bold', marginTop: 16, textAlign: 'center' }}>No rooms available</Text>
-            <Text style={{ color: '#8899AA', textAlign: 'center', marginTop: 8 }}>Check back soon for available rooms.</Text>
-          </View>
+          <ActivityIndicator color={COLORS.violet} style={{ marginBottom: 12 }} />
         ) : (
-          tenantRooms.map(r => (
+          groupRoomsByProperty(tenantRooms)
+            .sort((a, b) => b.created_at.localeCompare(a.created_at))
+            .slice(0, 5)
+            .map(p => (
+              <TouchableOpacity
+                key={p.propertyId}
+                style={s.propertyCard}
+                onPress={() => { setSelectedBrowsePropertyId(p.propertyId); setScreen('browsePropertyRooms'); }}
+              >
+                {p.photo_url && !brokenImageIds.has(p.propertyId) ? (
+                  <Image source={{ uri: p.photo_url }} style={s.propertyThumb} onError={() => markImageBroken(p.propertyId)} />
+                ) : (
+                  <LinearGradient colors={[COLORS.surface3, COLORS.surface2]} start={{ x: 0, y: 0 }} end={{ x: 0.7, y: 1 }} style={s.propertyThumbPlaceholder}>
+                    <Feather name="home" size={22} color="rgba(245,247,250,0.85)" />
+                  </LinearGradient>
+                )}
+                <View style={s.propertyInfo}>
+                  <Text style={s.propertyName}>{p.name}</Text>
+                  <View style={s.iconRow}>
+                    <Feather name="map-pin" size={11} color={COLORS.textMuted} />
+                    <Text style={s.propertyLocation}>{p.location}</Text>
+                  </View>
+                  <Text style={s.roomUnitNumber}>{p.availableCount} of {p.totalCount} rooms available</Text>
+                </View>
+              </TouchableOpacity>
+            ))
+        )}
+        {tenantRoomInfo && tenantPaymentHistory.length > 0 ? (
+          <>
+            <Text style={s.sectionTitle}>Payment History</Text>
+            {!tenantRoomPaid ? (
+              <Text style={[s.rentCardRoom, { paddingHorizontal: 16, marginBottom: 12 }]}>
+                GH₵ {Math.max(0, tenantRoomInfo.rent_amount - tenantPaidThisMonth)} remaining of GH₵ {tenantRoomInfo.rent_amount} for this month
+              </Text>
+            ) : null}
+            <View style={s.historyList}>
+              {tenantPaymentHistory
+                .slice()
+                .sort((a, b) => b.paid_for_month.localeCompare(a.paid_for_month))
+                .map(p => (
+                  <View key={p.id} style={s.historyRow}>
+                    <Text style={s.historyRowMonth}>{p.paid_for_month.slice(0, 7)}</Text>
+                    <Text style={s.historyRowAmount}>GH₵ {p.amount}</Text>
+                    <Text
+                      style={[
+                        s.historyStatus,
+                        p.status === 'paid' ? s.historyStatusPaid : p.status === 'failed' ? s.historyStatusFailed : s.historyStatusPending,
+                      ]}
+                    >
+                      {p.status}
+                    </Text>
+                  </View>
+                ))}
+            </View>
+          </>
+        ) : null}
+        {tenantRoomInfo ? (
+          <TouchableOpacity style={s.historyToggleBtn} onPress={() => setScreen('browseRooms')}>
+            <Feather name="search" size={12} color={COLORS.textSecondary} />
+            <Text style={s.historyToggleBtnText}>Browse Other Rooms</Text>
+          </TouchableOpacity>
+        ) : null}
+      </ScrollView>
+    );
+  }
+
+  if (screen === 'browseRooms') {
+    const query = propertySearchQuery.trim().toLowerCase();
+    const properties = groupRoomsByProperty(tenantRooms).filter(p =>
+      !query || p.name.toLowerCase().includes(query) || p.location.toLowerCase().includes(query)
+    );
+    return (
+      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('tenantDashboard')}>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
+        </TouchableOpacity>
+        <ScrollView style={{ flex: 1, width: '100%', backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: 60, paddingBottom: 24 }}>
+          <Text style={[s.heading, { alignSelf: 'center' }]}>Available Properties</Text>
+          <View style={s.searchBarWrap}>
+            <Feather name="search" size={16} color={COLORS.textMuted} />
+            <TextInput
+              style={s.searchInput}
+              placeholder="Search by property name or location"
+              placeholderTextColor={COLORS.textMuted}
+              value={propertySearchQuery}
+              onChangeText={setPropertySearchQuery}
+              autoCorrect={false}
+            />
+          </View>
+          {tenantLoading ? (
+            <ActivityIndicator color={COLORS.violet} style={{ marginTop: 20 }} />
+          ) : properties.length === 0 ? (
+            <Text style={[s.propertyLocation, { paddingHorizontal: 16 }]}>No properties match your search.</Text>
+          ) : (
+            properties.map(p => (
+              <TouchableOpacity
+                key={p.propertyId}
+                style={s.propertyCard}
+                onPress={() => { setSelectedBrowsePropertyId(p.propertyId); setScreen('browsePropertyRooms'); }}
+              >
+                {p.photo_url && !brokenImageIds.has(p.propertyId) ? (
+                  <Image source={{ uri: p.photo_url }} style={s.propertyThumb} onError={() => markImageBroken(p.propertyId)} />
+                ) : (
+                  <LinearGradient colors={[COLORS.surface3, COLORS.surface2]} start={{ x: 0, y: 0 }} end={{ x: 0.7, y: 1 }} style={s.propertyThumbPlaceholder}>
+                    <Feather name="home" size={22} color="rgba(245,247,250,0.85)" />
+                  </LinearGradient>
+                )}
+                <View style={s.propertyInfo}>
+                  <Text style={s.propertyName}>{p.name}</Text>
+                  <View style={s.iconRow}>
+                    <Feather name="map-pin" size={11} color={COLORS.textMuted} />
+                    <Text style={s.propertyLocation}>{p.location}</Text>
+                  </View>
+                  <Text style={s.roomUnitNumber}>{p.availableCount} of {p.totalCount} rooms available</Text>
+                </View>
+              </TouchableOpacity>
+            ))
+          )}
+        </ScrollView>
+      </KeyboardAvoidingView>
+    );
+  }
+
+  if (screen === 'browsePropertyRooms') {
+    const propertyRoomsList = tenantRooms.filter(r => r.property_id === selectedBrowsePropertyId);
+    const property = propertyRoomsList[0]?.properties ?? null;
+    const mapUrl = property?.location
+      ? `https://maps.google.com/maps?q=${encodeURIComponent(property.location)}&z=15&output=embed`
+      : null;
+    return (
+      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('browseRooms')}>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
+        </TouchableOpacity>
+        <ScrollView style={{ flex: 1, width: '100%', backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingTop: 60, paddingBottom: 24 }}>
+          <Text style={[s.heading, { alignSelf: 'center' }]}>{property?.name ?? 'Property'}</Text>
+          {property ? (
+            <View style={[s.iconRow, { alignSelf: 'center', marginBottom: 16 }]}>
+              <Feather name="map-pin" size={12} color={COLORS.textMuted} />
+              <Text style={s.propertyLocation}>{property.location}</Text>
+            </View>
+          ) : null}
+          {mapUrl ? (
+            <View style={s.mapCard}>
+              <WebView source={{ uri: mapUrl }} style={s.mapWebview} />
+            </View>
+          ) : null}
+          {propertyRoomsList.map(r => (
             <View key={r.id} style={s.roomCard}>
-              {r.properties?.photo_url ? (
-                <Image source={{ uri: r.properties.photo_url }} style={s.roomThumb} />
-              ) : null}
               <View style={s.roomInfo}>
-                <TouchableOpacity
-                  style={s.roomHeader}
-                  onPress={() => setExpandedUnitIds(prev => {
-                    const next = new Set(prev);
-                    if (next.has(r.id)) next.delete(r.id); else next.add(r.id);
-                    return next;
-                  })}
-                >
-                  <Text style={s.roomName}>{r.unit_type ?? 'Unit'}</Text>
+                <View style={s.roomHeader}>
+                  <Text style={s.roomName}>{r.unit_type ?? 'Unit'} {r.room_number}</Text>
                   <Text style={[s.roomBadge, r.is_occupied && s.roomBadgeTaken]}>
                     {r.is_occupied ? 'Taken' : 'Available'}
                   </Text>
-                </TouchableOpacity>
-                {expandedUnitIds.has(r.id) ? (
-                  <Text style={s.roomUnitNumber}>Unit {r.room_number} · tap to hide</Text>
-                ) : (
-                  <Text style={s.roomUnitNumber}>Tap for unit number</Text>
-                )}
-                <Text style={s.roomProperty}>🏠 {r.properties?.name ?? 'Unknown property'}</Text>
-                <Text style={s.roomLocation}>📍 {r.properties?.location ?? ''}</Text>
+                </View>
                 <Text style={s.roomPrice}>GH₵ {r.rent_amount}<Text style={s.roomPer}>/month</Text></Text>
 
                 {!r.is_occupied && !tenantRoomId ? (
                   sentRequestRoomIds.has(r.id) ? (
-                    <Text style={s.requestSentText}>✓ Request Sent</Text>
+                    <View style={s.iconRow}>
+                      <Feather name="check" size={13} color={COLORS.emerald} />
+                      <Text style={s.requestSentText}>Request Sent</Text>
+                    </View>
                   ) : (
                     <>
                       <TouchableOpacity
@@ -2031,64 +2809,157 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
                 ) : null}
               </View>
             </View>
-          ))
-        )}
-      </ScrollView>
+          ))}
+        </ScrollView>
+      </KeyboardAvoidingView>
     );
   }
 
   // ==================== PAYMENT SCREEN ====================
   if (screen === 'payment') {
+    const remainingBalance = Math.max(0, (tenantRoomInfo?.rent_amount ?? 0) - tenantPaidThisMonth);
     return (
-      <ScrollView style={{ flex: 1, backgroundColor: '#0A1628' }}>
+      <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }}>
         <View style={s.dashHeader}>
           <TouchableOpacity onPress={() => setScreen('tenantDashboard')}>
-            <Text style={s.backText}>← Back</Text>
+            <Feather name="chevron-left" size={18} color={COLORS.text} />
           </TouchableOpacity>
           <Text style={s.heading}>Pay Rent</Text>
           <View style={{ width: 40 }} />
         </View>
         <View style={s.paymentSummary}>
           <Text style={s.paymentLabel}>Amount to Pay</Text>
-          <Text style={s.paymentAmount}>GH₵ {tenantRoomInfo?.rent_amount ?? 0}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Text style={[s.paymentAmount, { marginBottom: 0 }]}>GH₵</Text>
+            <TextInput
+              style={[s.paymentAmount, { marginBottom: 0, padding: 0, minWidth: 80, textAlign: 'center' }]}
+              keyboardType="decimal-pad"
+              value={paymentAmount}
+              onChangeText={setPaymentAmount}
+              editable={!paymentSubmitting && !paymentSuccess && !otpRequired}
+            />
+          </View>
+          <Text style={s.paymentRoom}>
+            GH₵ {remainingBalance} remaining of GH₵ {tenantRoomInfo?.rent_amount ?? 0} rent
+          </Text>
           <Text style={s.paymentRoom}>{tenantRoomInfo?.unit_type ?? 'Unit'} {tenantRoomInfo?.room_number} — {tenantRoomInfo?.property_name}</Text>
         </View>
         <Text style={s.sectionTitle}>Choose Payment Method</Text>
-        <TouchableOpacity style={s.momoCard}>
-          <Text style={s.momoIcon}>📱</Text>
+        <TouchableOpacity
+          style={[s.momoCard, momoProvider !== 'MTN' && s.momoCardInactive]}
+          onPress={() => setMomoProvider('MTN')}
+          disabled={paymentSubmitting || paymentSuccess || otpRequired}
+        >
+          <Feather name="smartphone" size={24} color={COLORS.textSecondary} style={s.momoIcon} />
           <View style={s.momoInfo}>
             <Text style={s.momoName}>MTN Mobile Money</Text>
             <Text style={s.momoDesc}>Pay with MTN MoMo</Text>
           </View>
-          <Text style={s.momoCheck}>●</Text>
+          {momoProvider === 'MTN' ? <Feather name="check-circle" size={20} color={COLORS.emerald} /> : null}
         </TouchableOpacity>
-        <TouchableOpacity style={[s.momoCard, s.momoCardInactive]}>
-          <Text style={s.momoIcon}>📱</Text>
+        <TouchableOpacity
+          style={[s.momoCard, momoProvider !== 'Vodafone' && s.momoCardInactive]}
+          onPress={() => setMomoProvider('Vodafone')}
+          disabled={paymentSubmitting || paymentSuccess || otpRequired}
+        >
+          <Feather name="smartphone" size={24} color={COLORS.textSecondary} style={s.momoIcon} />
           <View style={s.momoInfo}>
             <Text style={s.momoName}>Vodafone Cash</Text>
             <Text style={s.momoDesc}>Pay with Vodafone Cash</Text>
           </View>
+          {momoProvider === 'Vodafone' ? <Feather name="check-circle" size={20} color={COLORS.emerald} /> : null}
         </TouchableOpacity>
-        <TouchableOpacity style={[s.momoCard, s.momoCardInactive]}>
-          <Text style={s.momoIcon}>📱</Text>
+        <TouchableOpacity
+          style={[s.momoCard, momoProvider !== 'AirtelTigo' && s.momoCardInactive]}
+          onPress={() => setMomoProvider('AirtelTigo')}
+          disabled={paymentSubmitting || paymentSuccess || otpRequired}
+        >
+          <Feather name="smartphone" size={24} color={COLORS.textSecondary} style={s.momoIcon} />
           <View style={s.momoInfo}>
             <Text style={s.momoName}>AirtelTigo Money</Text>
             <Text style={s.momoDesc}>Pay with AirtelTigo</Text>
           </View>
+          {momoProvider === 'AirtelTigo' ? <Feather name="check-circle" size={20} color={COLORS.emerald} /> : null}
         </TouchableOpacity>
         <View style={s.momoNumberContainer}>
-          <Text style={s.inputLabel}>MTN MoMo Number</Text>
+          <Text style={s.inputLabel}>{momoProvider} MoMo Number</Text>
           <View style={s.phoneRow}>
             <View style={s.flag}><Text style={s.flagText}>🇬🇭 +233</Text></View>
-            <TextInput style={[s.input, s.inputSpaced]} placeholder="XX XXX XXXX" placeholderTextColor="#556677" keyboardType="phone-pad" maxLength={10} />
+            <TextInput
+              style={[s.input, s.inputSpaced]}
+              placeholder="XX XXX XXXX"
+              placeholderTextColor={COLORS.textMuted}
+              keyboardType="phone-pad"
+              maxLength={10}
+              value={momoNumber}
+              onChangeText={setMomoNumber}
+              editable={!paymentSubmitting && !paymentSuccess && !otpRequired}
+            />
           </View>
         </View>
-        <TouchableOpacity style={s.confirmPayButton}>
-          <Text style={s.confirmPayText}>💳 Confirm Payment — GH₵ {tenantRoomInfo?.rent_amount ?? 0}</Text>
-        </TouchableOpacity>
-        <Text style={s.paymentNote}>
-          🔒 Secured by Paystack. You'll receive a prompt on your phone to approve the payment.
-        </Text>
+        {paymentSuccess ? (
+          <>
+            <View style={[s.iconRow, { justifyContent: 'center', marginTop: 16 }]}>
+              <Feather name="check-circle" size={20} color={COLORS.emerald} />
+              <Text style={s.paymentSuccessText}>{paymentConfirmed ? 'Payment confirmed!' : 'Payment request sent'}</Text>
+            </View>
+            <Text style={s.paymentNote}>
+              {paymentConfirmed
+                ? 'Paystack has confirmed this payment. Your rent status is now up to date.'
+                : `Approve the prompt on your ${momoProvider} Mobile Money line to complete this payment. This screen will update automatically once Paystack confirms it.`}
+            </Text>
+            {!paymentConfirmed ? <ActivityIndicator color={COLORS.emerald} style={{ marginBottom: 16 }} /> : null}
+            <TouchableOpacity style={s.confirmPayButton} onPress={() => setScreen('tenantDashboard')}>
+              <Text style={s.confirmPayText}>Back to Dashboard</Text>
+            </TouchableOpacity>
+          </>
+        ) : otpRequired ? (
+          <>
+            <Text style={s.sectionTitle}>Enter the code sent to your phone</Text>
+            {paymentError ? <Text style={s.errorText}>{paymentError}</Text> : null}
+            <TextInput
+              style={[s.input, { marginHorizontal: 16, marginBottom: 16, textAlign: 'center', letterSpacing: 6 }]}
+              placeholder="123456"
+              placeholderTextColor={COLORS.textMuted}
+              keyboardType="number-pad"
+              maxLength={6}
+              value={otpCode}
+              onChangeText={setOtpCode}
+              editable={!paymentSubmitting}
+            />
+            <TouchableOpacity
+              style={[s.confirmPayButton, (paymentSubmitting || otpCode.length < 4) && s.buttonDisabled]}
+              onPress={handleSubmitOtp}
+              disabled={paymentSubmitting || otpCode.length < 4}
+            >
+              <Text style={s.confirmPayText}>{paymentSubmitting ? 'Confirming…' : 'Confirm Code'}</Text>
+            </TouchableOpacity>
+          </>
+        ) : (
+          <>
+            {paymentError ? <Text style={s.errorText}>{paymentError}</Text> : null}
+            <TouchableOpacity
+              style={[
+                s.confirmPayButton,
+                (paymentSubmitting || momoNumber.length < 9 || !(parseFloat(paymentAmount) > 0) || parseFloat(paymentAmount) > remainingBalance) && s.buttonDisabled,
+                { flexDirection: 'row', justifyContent: 'center', gap: 8 },
+              ]}
+              onPress={handleConfirmPayment}
+              disabled={paymentSubmitting || momoNumber.length < 9 || !(parseFloat(paymentAmount) > 0) || parseFloat(paymentAmount) > remainingBalance}
+            >
+              {!paymentSubmitting ? <Feather name="credit-card" size={16} color="#06251C" /> : null}
+              <Text style={s.confirmPayText}>
+                {paymentSubmitting ? 'Processing…' : `Confirm Payment — GH₵ ${paymentAmount || 0}`}
+              </Text>
+            </TouchableOpacity>
+            <View style={[s.iconRow, { justifyContent: 'center', paddingHorizontal: 24, marginBottom: 32 }]}>
+              <Feather name="lock" size={12} color={COLORS.textMuted} />
+              <Text style={[s.paymentNote, { marginBottom: 0, paddingHorizontal: 0 }]}>
+                Secured by Paystack. You'll receive a prompt on your phone to approve the payment.
+              </Text>
+            </View>
+          </>
+        )}
       </ScrollView>
     );
   }
@@ -2133,14 +3004,175 @@ return (
 </TouchableOpacity>
 </ScrollView>
 );
-  }
+}
 
-  return (
-    <View style={s.container}>
-      <Text style={s.title}>Casapay</Text>
-      <Text style={s.subtitle}>Rent payments, simplified.</Text>
-    </View>
-  );
 }
 
 
+const s = StyleSheet.create({
+  container: { flex: 1, backgroundColor: COLORS.bg, alignItems: 'center', justifyContent: 'center', padding: 24 },
+  title: { fontSize: 48, fontFamily: FONT_DISPLAY_BOLD, color: COLORS.text, letterSpacing: 3 },
+  heading: { fontSize: 26, fontFamily: FONT_DISPLAY_BOLD, color: COLORS.text, textAlign: 'center', marginBottom: 8 },
+  subtitle: { fontSize: 15, fontFamily: FONT_BODY_REGULAR, color: COLORS.textSecondary, textAlign: 'center', marginBottom: 40, marginTop: 8, lineHeight: 22 },
+  onboardingIconWrap: { width: 88, height: 88, borderRadius: 24, backgroundColor: COLORS.surface, borderWidth: 1.5, borderColor: COLORS.emerald, alignItems: 'center', justifyContent: 'center', marginBottom: 32 },
+  onboardingDots: { flexDirection: 'row', gap: 8, marginBottom: 32 },
+  onboardingDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: COLORS.surface3 },
+  onboardingDotActive: { width: 24, backgroundColor: COLORS.emerald },
+  cardLandlord: { width: '100%', backgroundColor: COLORS.surface, borderRadius: 20, padding: 24, marginBottom: 16, borderWidth: 1.5, borderColor: COLORS.emerald, alignItems: 'center', ...CARD_SHADOW },
+  cardTenant: { width: '100%', backgroundColor: COLORS.surface, borderRadius: 20, padding: 24, marginBottom: 16, borderWidth: 1.5, borderColor: COLORS.violet, alignItems: 'center', ...CARD_SHADOW },
+  cardIcon: { marginBottom: 12 },
+  cardTitle: { fontSize: 20, fontFamily: FONT_DISPLAY_BOLD, color: COLORS.text, marginBottom: 6 },
+  cardDesc: { fontSize: 14, fontFamily: FONT_BODY_REGULAR, color: COLORS.textSecondary, textAlign: 'center' },
+  back: { position: 'absolute', top: 56, left: 20, zIndex: 10, elevation: 10, width: 36, height: 36, borderRadius: 11, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, alignItems: 'center', justifyContent: 'center' },
+  backText: { color: COLORS.textSecondary, fontSize: 16, fontFamily: FONT_BODY },
+  inputContainer: { width: '100%', marginBottom: 24 },
+  inputLabel: { color: COLORS.textSecondary, fontSize: 14, fontFamily: FONT_BODY, marginBottom: 8 },
+  phoneRow: { flexDirection: 'row', alignItems: 'center' },
+  flag: { backgroundColor: COLORS.surface, borderRadius: 14, padding: 16, marginRight: 8, borderWidth: 1, borderColor: COLORS.border },
+  flagText: { color: COLORS.text, fontSize: 16, fontFamily: FONT_BODY },
+  input: { flex: 1, backgroundColor: COLORS.surface, borderRadius: 14, padding: 16, color: COLORS.text, fontSize: 18, fontFamily: FONT_BODY, borderWidth: 1, borderColor: COLORS.border },
+  inputSpaced: { letterSpacing: 2 },
+  button: { width: '100%', backgroundColor: COLORS.emerald, borderRadius: 16, padding: 18, alignItems: 'center', marginBottom: 16 },
+  buttonDisabled: { backgroundColor: COLORS.surface3 },
+  buttonText: { color: '#06251C', fontSize: 16, fontFamily: FONT_DISPLAY },
+  terms: { color: COLORS.textMuted, fontSize: 12, fontFamily: FONT_BODY_REGULAR, textAlign: 'center', lineHeight: 18 },
+  errorText: { color: COLORS.red, fontSize: 13, fontFamily: FONT_BODY, textAlign: 'center', marginBottom: 16 },
+  photoPicker: { width: 120, height: 120, borderRadius: 18, backgroundColor: COLORS.surface, borderWidth: 2, borderColor: COLORS.border, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'flex-end', marginBottom: 24, overflow: 'hidden' },
+  photoPickerPreview: { width: '100%', height: '100%', position: 'absolute' },
+  photoPickerIcon: { marginBottom: 4 },
+  photoPickerText: { color: COLORS.text, fontSize: 12, fontFamily: FONT_BODY, textAlign: 'center', paddingHorizontal: 6, paddingVertical: 4, width: '100%', backgroundColor: 'rgba(11, 18, 32, 0.75)' },
+  otpRow: { flexDirection: 'row', justifyContent: 'space-between', width: '100%', marginBottom: 32 },
+  otpBox: { width: 48, height: 56, backgroundColor: COLORS.surface, borderRadius: 14, borderWidth: 2, borderColor: COLORS.border, color: COLORS.text, fontSize: 24, fontFamily: FONT_DISPLAY_BOLD },
+  otpBoxFilled: { borderColor: COLORS.emerald },
+  resend: { color: COLORS.violet, fontSize: 14, fontFamily: FONT_BODY, marginTop: 8 },
+  dashHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 24, paddingTop: 60 },
+  dashGreeting: { color: COLORS.textMuted, fontSize: 13, fontFamily: FONT_BODY },
+  dashName: { color: COLORS.text, fontSize: 23, fontFamily: FONT_DISPLAY, letterSpacing: -0.2 },
+  dashHeaderActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  bellButton: { width: 42, height: 42, borderRadius: 14, backgroundColor: COLORS.surface, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: COLORS.border },
+  bellIcon: {},
+  bellBadge: { position: 'absolute', top: -4, right: -4, backgroundColor: COLORS.red, borderRadius: 9, minWidth: 18, height: 18, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4, borderWidth: 3, borderColor: COLORS.bg },
+  bellBadgeText: { color: '#FFFFFF', fontSize: 10, fontFamily: FONT_DISPLAY_BOLD },
+  avatar: { width: 42, height: 42, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  avatarText: { color: '#06251C', fontSize: 16, fontFamily: FONT_DISPLAY_BOLD },
+  statsRow: { flexDirection: 'row', paddingHorizontal: 16, gap: 10, marginBottom: 24 },
+  statCard: { flex: 1, backgroundColor: COLORS.surface, borderRadius: 16, padding: 14, gap: 6, borderWidth: 1, borderColor: COLORS.border, ...CARD_SHADOW },
+  statNumber: { color: COLORS.text, fontSize: 19, fontFamily: FONT_DISPLAY },
+  statLabel: { color: COLORS.textMuted, fontSize: 11, fontFamily: FONT_BODY },
+  sectionTitle: { color: COLORS.text, fontSize: 16, fontFamily: FONT_DISPLAY, paddingHorizontal: 24, marginBottom: 12 },
+  searchBarWrap: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: COLORS.surface, marginHorizontal: 16, marginBottom: 16, borderRadius: 14, paddingHorizontal: 14, borderWidth: 1, borderColor: COLORS.border },
+  searchInput: { flex: 1, paddingVertical: 14, color: COLORS.text, fontSize: 15, fontFamily: FONT_BODY },
+  mapCard: { marginHorizontal: 16, marginBottom: 16, borderRadius: 18, overflow: 'hidden', borderWidth: 1, borderColor: COLORS.border, height: 180 },
+  mapWebview: { flex: 1 },
+  propertyCard: { flexDirection: 'row', alignItems: 'flex-start', backgroundColor: COLORS.surface, marginHorizontal: 16, marginBottom: 12, borderRadius: 20, borderWidth: 1, borderColor: COLORS.border, padding: 14, ...CARD_SHADOW },
+  propertyThumb: { width: 56, height: 56, borderRadius: 14, marginRight: 12, backgroundColor: COLORS.surface2 },
+  propertyThumbPlaceholder: { width: 56, height: 56, borderRadius: 14, marginRight: 12, backgroundColor: COLORS.surface2, alignItems: 'center', justifyContent: 'center' },
+  propertyThumbPlaceholderIcon: {},
+  propertyInfo: { flex: 1 },
+  propertyName: { color: COLORS.text, fontSize: 15, fontFamily: FONT_DISPLAY, marginBottom: 4 },
+  propertyLocation: { color: COLORS.textMuted, fontSize: 12.5, fontFamily: FONT_BODY_REGULAR, marginBottom: 8 },
+  occupancyRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  occupancyBar: { flex: 1, height: 5, backgroundColor: COLORS.surface2, borderRadius: 3 },
+  occupancyFill: { height: 5, backgroundColor: COLORS.emerald, borderRadius: 3 },
+  occupancyText: { color: COLORS.textSecondary, fontSize: 11.5, fontFamily: FONT_BODY_BOLD },
+  collectionText: { color: COLORS.emerald, fontSize: 12, fontFamily: FONT_BODY, marginTop: 6 },
+  arrow: { color: COLORS.textMuted },
+  addButton: { margin: 16, backgroundColor: 'transparent', borderRadius: 16, padding: 14, alignItems: 'center', flexDirection: 'row', justifyContent: 'center', gap: 8, borderWidth: 1.5, borderColor: COLORS.border, borderStyle: 'dashed' },
+  addButtonText: { color: COLORS.emerald, fontSize: 13.5, fontFamily: FONT_DISPLAY },
+  roomEditRow: { width: '100%', backgroundColor: COLORS.surface, borderRadius: 18, padding: 14, marginBottom: 10, borderWidth: 1, borderColor: COLORS.border, ...CARD_SHADOW },
+  roomEditFields: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
+  roomEditInput: { flex: 1, backgroundColor: COLORS.bg, borderRadius: 10, padding: 10, color: COLORS.text, fontSize: 14, fontFamily: FONT_BODY, borderWidth: 1, borderColor: COLORS.border },
+  roomEditToggle: { flex: 1, backgroundColor: 'rgba(52,211,153,0.14)', borderRadius: 10, paddingVertical: 8, alignItems: 'center' },
+  roomEditToggleTaken: { backgroundColor: 'rgba(239,90,90,0.14)' },
+  roomEditToggleText: { color: COLORS.emerald, fontSize: 12, fontFamily: FONT_DISPLAY },
+  roomEditToggleTextTaken: { color: COLORS.red },
+  roomEditActions: { flexDirection: 'row', gap: 8 },
+  confirmDeleteText: { color: COLORS.red, fontSize: 13, fontFamily: FONT_BODY, marginBottom: 8 },
+  roomEditSaveBtn: { flex: 1, backgroundColor: COLORS.emerald, borderRadius: 10, paddingVertical: 8, alignItems: 'center', flexDirection: 'row', justifyContent: 'center', gap: 6 },
+  roomEditSaveBtnText: { color: '#06251C', fontSize: 12.5, fontFamily: FONT_DISPLAY },
+  roomEditDeleteBtn: { flex: 1, backgroundColor: 'transparent', borderRadius: 10, paddingVertical: 8, alignItems: 'center', flexDirection: 'row', justifyContent: 'center', gap: 6, borderWidth: 1, borderColor: COLORS.border },
+  roomEditDeleteBtnText: { color: COLORS.textSecondary, fontSize: 12.5, fontFamily: FONT_DISPLAY },
+  addRoomRow: { width: '100%', backgroundColor: COLORS.surface, borderRadius: 18, padding: 14, marginTop: 8, borderWidth: 1.5, borderColor: COLORS.border, borderStyle: 'dashed' },
+  addRoomBtn: { backgroundColor: COLORS.emerald, borderRadius: 10, paddingVertical: 12, alignItems: 'center' },
+  addRoomBtnText: { color: '#06251C', fontSize: 14, fontFamily: FONT_DISPLAY },
+  roomTenantInfo: { color: COLORS.textSecondary, fontSize: 12.5, fontFamily: FONT_BODY, marginBottom: 8 },
+  paidBadge: { color: COLORS.emerald, fontSize: 12, fontFamily: FONT_BODY_BOLD, marginBottom: 8 },
+  logPaymentBtn: { backgroundColor: COLORS.emerald, borderRadius: 12, paddingVertical: 10, alignItems: 'center', marginBottom: 8, flexDirection: 'row', justifyContent: 'center', gap: 6 },
+  logPaymentBtnText: { color: '#06251C', fontSize: 13, fontFamily: FONT_DISPLAY },
+  logPaymentForm: { marginBottom: 8, gap: 8 },
+  unitTypeGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
+  unitTypeChip: { backgroundColor: COLORS.surface2, borderRadius: 10, paddingVertical: 8, paddingHorizontal: 12, borderWidth: 1, borderColor: COLORS.border },
+  unitTypeChipActive: { backgroundColor: 'rgba(52,211,153,0.14)', borderColor: COLORS.emerald },
+  unitTypeChipText: { color: COLORS.textSecondary, fontSize: 12, fontFamily: FONT_BODY },
+  unitTypeChipTextActive: { color: COLORS.emerald, fontFamily: FONT_BODY_BOLD },
+  methodRow: { flexDirection: 'row', gap: 6 },
+  methodChip: { flex: 1, backgroundColor: COLORS.bg, borderRadius: 10, paddingVertical: 8, alignItems: 'center', borderWidth: 1, borderColor: COLORS.border },
+  methodChipActive: { backgroundColor: 'rgba(52,211,153,0.14)', borderColor: COLORS.emerald },
+  methodChipText: { color: COLORS.textSecondary, fontSize: 11, fontFamily: FONT_BODY },
+  methodChipTextActive: { color: COLORS.emerald, fontFamily: FONT_BODY_BOLD },
+  requestsList: { marginBottom: 8, gap: 8 },
+  requestRow: { backgroundColor: COLORS.bg, borderRadius: 14, padding: 12 },
+  requestText: { color: COLORS.text, fontSize: 12.5, fontFamily: FONT_BODY, marginBottom: 2 },
+  requestSubText: { color: COLORS.textMuted, fontSize: 11.5, fontFamily: FONT_BODY_REGULAR, marginBottom: 6 },
+  requestButton: { marginTop: 10, backgroundColor: COLORS.violet, borderRadius: 12, paddingVertical: 10, alignItems: 'center' },
+  requestButtonText: { color: '#1C1035', fontSize: 13, fontFamily: FONT_DISPLAY },
+  requestSentText: { marginTop: 10, color: COLORS.emerald, fontSize: 13, fontFamily: FONT_BODY_BOLD },
+  requestForm: { marginTop: 10, gap: 8 },
+  rentCard: { margin: 16, backgroundColor: COLORS.surface, borderRadius: 22, padding: 22, borderWidth: 1, borderColor: 'rgba(52,211,153,0.35)', ...CARD_SHADOW },
+  rentCardTop: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 10 },
+  rentCardLabel: { color: COLORS.textSecondary, fontSize: 12.5, fontFamily: FONT_BODY_BOLD, textTransform: 'uppercase', letterSpacing: 0.4 },
+  rentCardDate: { color: COLORS.red, fontSize: 13, fontFamily: FONT_BODY },
+  rentCardAmount: { color: COLORS.text, fontSize: 38, fontFamily: FONT_DISPLAY_BOLD, letterSpacing: -0.5, marginBottom: 6 },
+  rentCardRoom: { color: COLORS.textMuted, fontSize: 13, fontFamily: FONT_BODY_REGULAR, marginBottom: 16 },
+  payButton: { backgroundColor: COLORS.emerald, borderRadius: 14, padding: 16, alignItems: 'center', flexDirection: 'row', justifyContent: 'center', gap: 8 },
+  payButtonText: { color: '#06251C', fontSize: 15, fontFamily: FONT_DISPLAY },
+  roomCard: { backgroundColor: COLORS.surface, marginHorizontal: 16, marginBottom: 12, borderRadius: 18, borderWidth: 1, borderColor: COLORS.border, padding: 16, ...CARD_SHADOW },
+  roomThumb: { width: '100%', height: 140, borderRadius: 14, marginBottom: 12 },
+  roomInfo: { flex: 1 },
+  roomHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
+  roomName: { color: COLORS.text, fontSize: 15.5, fontFamily: FONT_DISPLAY },
+  roomUnitNumber: { color: COLORS.violet, fontSize: 11, fontFamily: FONT_BODY, marginBottom: 6 },
+  roomBadge: { backgroundColor: 'rgba(52,211,153,0.16)', color: COLORS.emerald, fontSize: 11, fontFamily: FONT_BODY_BOLD, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999 },
+  roomBadgeTaken: { backgroundColor: 'rgba(239,90,90,0.16)', color: COLORS.red },
+  roomProperty: { color: COLORS.textMuted, fontSize: 12.5, fontFamily: FONT_BODY_REGULAR, marginBottom: 2 },
+  roomLocation: { color: COLORS.textMuted, fontSize: 12.5, fontFamily: FONT_BODY_REGULAR, marginBottom: 8 },
+  roomPrice: { color: COLORS.text, fontSize: 17, fontFamily: FONT_DISPLAY },
+  roomPer: { color: COLORS.textMuted, fontSize: 13, fontFamily: FONT_BODY_REGULAR },
+  paymentSummary: { margin: 16, backgroundColor: COLORS.surface, borderRadius: 22, padding: 20, alignItems: 'center', borderWidth: 1, borderColor: 'rgba(167,139,250,0.35)', ...CARD_SHADOW },
+  paymentLabel: { color: COLORS.textSecondary, fontSize: 13, fontFamily: FONT_BODY, marginBottom: 8 },
+  paymentAmount: { color: COLORS.text, fontSize: 40, fontFamily: FONT_DISPLAY_BOLD, letterSpacing: -0.5, marginBottom: 4 },
+  paymentRoom: { color: COLORS.textMuted, fontSize: 14, fontFamily: FONT_BODY_REGULAR },
+  momoCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.surface, marginHorizontal: 16, marginBottom: 10, borderRadius: 18, padding: 16, borderWidth: 1.5, borderColor: COLORS.emerald },
+  momoCardInactive: { borderColor: COLORS.border },
+  momoIcon: { marginRight: 12 },
+  momoInfo: { flex: 1 },
+  momoName: { color: COLORS.text, fontSize: 15, fontFamily: FONT_DISPLAY },
+  momoDesc: { color: COLORS.textMuted, fontSize: 12.5, fontFamily: FONT_BODY_REGULAR },
+  momoCheck: { color: COLORS.emerald },
+  momoNumberContainer: { marginHorizontal: 16, marginTop: 8, marginBottom: 16 },
+  confirmPayButton: { margin: 16, backgroundColor: COLORS.emerald, borderRadius: 16, padding: 18, alignItems: 'center' },
+  confirmPayText: { color: '#06251C', fontSize: 16, fontFamily: FONT_DISPLAY },
+  paymentNote: { color: COLORS.textMuted, fontSize: 12, fontFamily: FONT_BODY_REGULAR, textAlign: 'center', paddingHorizontal: 24, marginBottom: 32, lineHeight: 18 },
+  paymentSuccessText: { color: COLORS.emerald, fontSize: 18, fontFamily: FONT_DISPLAY, textAlign: 'center', marginTop: 16 },
+  editProfileLink: { color: COLORS.emerald, fontSize: 12.5, fontFamily: FONT_BODY_BOLD, marginTop: 4 },
+  overdueBadge: { color: COLORS.red, fontSize: 12, fontFamily: FONT_BODY_BOLD, marginBottom: 8 },
+  historyToggleBtn: { paddingVertical: 8, marginBottom: 4, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  historyToggleBtnText: { color: COLORS.textSecondary, fontSize: 12, fontFamily: FONT_BODY_BOLD },
+  historyList: { marginHorizontal: 16, marginBottom: 16, backgroundColor: COLORS.surface, borderRadius: 16, borderWidth: 1, borderColor: COLORS.border, padding: 10, gap: 8 },
+  historyEmptyText: { color: COLORS.textMuted, fontSize: 12, fontFamily: FONT_BODY_REGULAR },
+  historyRow: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: COLORS.bg, borderRadius: 12, padding: 10 },
+  historyRowMonth: { color: COLORS.text, fontSize: 13, fontFamily: FONT_BODY_BOLD, flex: 1 },
+  historyRowAmount: { color: COLORS.text, fontSize: 13.5, fontFamily: FONT_DISPLAY, flex: 1, textAlign: 'center' },
+  historyRowMethod: { color: COLORS.textMuted, fontSize: 11, fontFamily: FONT_BODY_REGULAR, flex: 1, textAlign: 'right' },
+  historyStatus: { fontSize: 10.5, fontFamily: FONT_BODY_BOLD, textTransform: 'capitalize', flex: 1, textAlign: 'right' },
+  historyStatusPaid: { color: COLORS.emerald },
+  historyStatusPending: { color: COLORS.amber },
+  historyStatusFailed: { color: COLORS.red },
+  propertyBadgeRow: { flexDirection: 'row', gap: 6, marginTop: 6, flexWrap: 'wrap' },
+  propertyBadgePending: { color: COLORS.violet, fontSize: 10.5, fontFamily: FONT_BODY_BOLD },
+  propertyBadgeOverdue: { color: COLORS.red, fontSize: 10.5, fontFamily: FONT_BODY_BOLD },
+  requestCard: { width: '100%', backgroundColor: COLORS.surface, borderRadius: 20, borderWidth: 1, borderColor: COLORS.border, padding: 16, marginBottom: 12, ...CARD_SHADOW },
+  requestCardRoom: { color: COLORS.violet, fontSize: 12.5, fontFamily: FONT_BODY_BOLD, marginBottom: 6 },
+  iconRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  pill: { flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 999, paddingHorizontal: 9, paddingVertical: 4, alignSelf: 'flex-start' },
+});

@@ -16,6 +16,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useFonts, Outfit_500Medium, Outfit_600SemiBold, Outfit_700Bold } from '@expo-google-fonts/outfit';
 import { Manrope_400Regular, Manrope_500Medium, Manrope_600SemiBold, Manrope_700Bold } from '@expo-google-fonts/manrope';
 import { supabase } from './supabase';
+import { computeTotalOwed, computeOverdueMonths, paidMonthsAtOrAboveRent, getMonthsBack, getCurrentMonthStart, formatMonthLabel, HISTORY_MONTHS_LOOKBACK, type OwedBreakdown } from './rentBalance';
 
 const CLERK_PUBLISHABLE_KEY = process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY!;
 
@@ -52,6 +53,25 @@ const CARD_SHADOW = {
   shadowRadius: 20,
   elevation: 6,
 };
+
+// Plain-language per-month breakdown of what's owed, shown to both the
+// tenant (their own rent) and the landlord (a tenant's rent) so a partial
+// payment made in a since-elapsed month stays visible instead of silently
+// disappearing once the calendar rolls to the next month. Only renders the
+// list once more than one month is owed - a single owed month already reads
+// clearly from the headline amount above it.
+function RentOwedBreakdown({ breakdown, textStyle }: { breakdown: OwedBreakdown; textStyle: object }) {
+  if (breakdown.months.length <= 1) return null;
+  return (
+    <View style={{ marginTop: 2, marginBottom: 4 }}>
+      {breakdown.months.map(m => (
+        <Text key={m.month} style={textStyle}>
+          {formatMonthLabel(m.month)}: GH₵{m.remaining} remaining ({m.amountPaid > 0 ? `GH₵${m.amountPaid} paid of GH₵${m.rentAmount}` : 'not yet paid'})
+        </Text>
+      ))}
+    </View>
+  );
+}
 
 function Avatar({ label, colors, photoUrl }: { label: string; colors: [string, string]; photoUrl?: string | null }) {
   const [failed, setFailed] = useState(false);
@@ -94,50 +114,10 @@ type Payment = { id: number | string; room_id: number | string; tenant_id: numbe
 type Tenant = { id: number | string; clerk_user_id: string; full_name: string | null; phone: string | null; room_id: number | string | null; age: number | null; occupation: string | null; created_at?: string; room_assigned_at?: string | null };
 type Withdrawal = { id: string; landlord_id: string; amount: number; momo_number: string; status: string; requested_at: string; paid_at: string | null };
 
-const getCurrentMonthStart = () => {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
-};
-
-const HISTORY_MONTHS_LOOKBACK = 6;
-
-// Last n calendar months as 'YYYY-MM-01' strings, most recent first — same
-// convention paid_for_month is stored/queried with everywhere else.
-const getMonthsBack = (n: number): string[] => {
-  const out: string[] = [];
-  const now = new Date();
-  for (let i = 0; i < n; i++) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    out.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`);
-  }
-  return out;
-};
-
-// Counts consecutive unpaid months working backward from the current month,
-// stopping at the first paid month or once we reach a month before the
-// tenant was assigned their room (rent can't be "overdue" for months before
-// they had a room, regardless of how old their account is).
-const computeOverdueMonths = (paidMonths: Set<string>, dueSince: string | null | undefined): number => {
-  if (!dueSince) return 0;
-  const dueSinceMonth = `${new Date(dueSince).getFullYear()}-${String(new Date(dueSince).getMonth() + 1).padStart(2, '0')}-01`;
-  let overdue = 0;
-  for (const month of getMonthsBack(HISTORY_MONTHS_LOOKBACK)) {
-    if (month < dueSinceMonth) break;
-    if (paidMonths.has(month)) break;
-    overdue++;
-  }
-  return overdue;
-};
-
-// A month only counts as "paid" once the sum of paid amounts for it reaches
-// the rent — a single partial payment shouldn't mark the whole month clear.
-function paidMonthsAtOrAboveRent(payments: Payment[], rentAmount: number): Set<string> {
-  const sums = new Map<string, number>();
-  for (const p of payments) sums.set(p.paid_for_month, (sums.get(p.paid_for_month) ?? 0) + p.amount);
-  const result = new Set<string>();
-  sums.forEach((amt, month) => { if (amt >= rentAmount) result.add(month); });
-  return result;
-}
+// getCurrentMonthStart, getMonthsBack, HISTORY_MONTHS_LOOKBACK,
+// computeOverdueMonths, and paidMonthsAtOrAboveRent live in ./rentBalance
+// now, alongside computeTotalOwed - kept there so the balance math can run
+// standalone under plain `node` for rentBalance.test.ts.
 
 type BrowseProperty = {
   propertyId: number | string;
@@ -279,6 +259,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   const [tenantRoomAssignedAt, setTenantRoomAssignedAt] = useState<string | null>(null);
   const [tenantPaymentHistory, setTenantPaymentHistory] = useState<Payment[]>([]);
   const [tenantOverdueMonths, setTenantOverdueMonths] = useState(0);
+  const [tenantOwed, setTenantOwed] = useState<OwedBreakdown>({ total: 0, months: [] });
 
   // Local push-notification reminder (Gilson) — separate channel from the
   // Arkesel SMS reminders, doesn't need any API key. Still using a
@@ -859,30 +840,64 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       setTenantRoomPaid(rentAmount > 0 && paidThisMonth >= rentAmount);
       const paidMonths = paidMonthsAtOrAboveRent(paidRows, rentAmount);
       setTenantOverdueMonths(computeOverdueMonths(paidMonths, roomAssignedAt));
+      setTenantOwed(computeTotalOwed(paidRows, rentAmount, roomAssignedAt));
 
       setTenantRoomLoading(false);
     })();
     return () => { cancelled = true; };
   }, [screen, tenantRoomId]);
 
-  // Keeps the tenant's "paid this month" badge live if a Paystack webhook
-  // flips the payment status while they're sitting on the dashboard.
+  // Re-fetches and recomputes every tenant balance figure (paid-this-month,
+  // room-paid flag, overdue months, and the full owed breakdown) from fresh
+  // data — used by the realtime subscription below so a payment landing
+  // while the tenant is sitting on the dashboard updates everything, not
+  // just a single boolean.
+  const refreshTenantBalance = async (roomId: string, profileId: string | null) => {
+    const [{ data: roomRow }, { data: historyRows, error: historyError }, { data: tenantRow }] = await Promise.all([
+      supabase.from('rooms').select('rent_amount').eq('id', roomId).maybeSingle(),
+      supabase
+        .from('payments')
+        .select('*')
+        .eq('room_id', roomId)
+        .in('paid_for_month', getMonthsBack(HISTORY_MONTHS_LOOKBACK)),
+      profileId
+        ? supabase.from('tenants').select('room_assigned_at').eq('id', profileId).maybeSingle()
+        : Promise.resolve({ data: null }),
+    ]);
+    if (historyError) console.error(historyError);
+    const fetchedHistory = historyRows ?? [];
+    setTenantPaymentHistory(fetchedHistory);
+    const roomAssignedAt = tenantRow?.room_assigned_at ?? null;
+    setTenantRoomAssignedAt(roomAssignedAt);
+
+    const rentAmount = roomRow?.rent_amount ?? 0;
+    const paidRows = fetchedHistory.filter(p => p.status === 'paid');
+    const paidThisMonth = paidRows
+      .filter(p => p.paid_for_month === getCurrentMonthStart())
+      .reduce((sum, p) => sum + p.amount, 0);
+    setTenantPaidThisMonth(paidThisMonth);
+    setTenantRoomPaid(rentAmount > 0 && paidThisMonth >= rentAmount);
+    const paidMonths = paidMonthsAtOrAboveRent(paidRows, rentAmount);
+    setTenantOverdueMonths(computeOverdueMonths(paidMonths, roomAssignedAt));
+    setTenantOwed(computeTotalOwed(paidRows, rentAmount, roomAssignedAt));
+  };
+
+  // Keeps every tenant balance figure (paid-this-month, room-paid, overdue
+  // months, and the owed breakdown) live if a Paystack webhook flips a
+  // payment's status while they're sitting on the dashboard — previously
+  // this only recomputed a single boolean, using looser "any paid row
+  // exists" logic that disagreed with the real "sum >= rent" rule used
+  // everywhere else, and never touched the displayed remaining/owed amounts.
   useEffect(() => {
     if (screen !== 'tenantDashboard' || !tenantRoomId) return;
     const channel = supabase
       .channel(`tenant-room-payments-${tenantRoomId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'payments', filter: `room_id=eq.${tenantRoomId}` }, async () => {
-        const { data: paidRows } = await supabase
-          .from('payments')
-          .select('id')
-          .eq('room_id', tenantRoomId)
-          .eq('status', 'paid')
-          .eq('paid_for_month', getCurrentMonthStart());
-        setTenantRoomPaid((paidRows?.length ?? 0) > 0);
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'payments', filter: `room_id=eq.${tenantRoomId}` }, () => {
+        refreshTenantBalance(tenantRoomId, tenantProfileId);
       })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
-  }, [screen, tenantRoomId]);
+  }, [screen, tenantRoomId, tenantProfileId]);
 
   // Watches the in-flight Paystack payment so the checkout screen updates
   // the moment the webhook confirms it, without the tenant navigating away.
@@ -2282,6 +2297,9 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
           <Text style={[s.sectionTitle, { paddingHorizontal: 0, alignSelf: 'flex-start' }]}>Units</Text>
           {editRooms.map(room => {
             const occupant = roomTenants.find(t => t.room_id === room.id);
+            const roomOwed = occupant
+              ? computeTotalOwed(landlordPaymentHistory.filter(p => p.room_id === room.id), room.rent_amount, occupant.room_assigned_at)
+              : { total: 0, months: [] };
             return (
             <View key={room.id} style={s.roomEditRow}>
               <View style={s.unitTypeGrid}>
@@ -2321,20 +2339,15 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
                 </View>
               ) : null}
 
-              {room.is_occupied && occupant && paidAmountForRoom(room.id) < room.rent_amount && computeOverdueMonths(
-                paidMonthsAtOrAboveRent(landlordPaymentHistory.filter(p => p.room_id === room.id), room.rent_amount),
-                occupant.room_assigned_at
-              ) > 1 ? (
+              {room.is_occupied && occupant && roomOwed.months.length > 1 ? (
                 <View style={s.iconRow}>
                   <Feather name="alert-triangle" size={12} color={COLORS.red} />
                   <Text style={s.overdueBadge}>
-                    Overdue by {computeOverdueMonths(
-                      paidMonthsAtOrAboveRent(landlordPaymentHistory.filter(p => p.room_id === room.id), room.rent_amount),
-                      occupant.room_assigned_at
-                    )} months
+                    Overdue by {roomOwed.months.length} months — GH₵{roomOwed.total} owed
                   </Text>
                 </View>
               ) : null}
+              {room.is_occupied && occupant ? <RentOwedBreakdown breakdown={roomOwed} textStyle={s.roomTenantInfo} /> : null}
 
               {room.is_occupied && occupant ? (
                 paidAmountForRoom(room.id) >= room.rent_amount ? (
@@ -2344,7 +2357,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
                   </View>
                 ) : logPaymentRoomId === room.id ? (
                   <View style={s.logPaymentForm}>
-                    {paidAmountForRoom(room.id) > 0 ? (
+                    {roomOwed.months.length <= 1 && paidAmountForRoom(room.id) > 0 ? (
                       <Text style={s.roomTenantInfo}>GH₵ {paidAmountForRoom(room.id)} of GH₵ {room.rent_amount} paid so far</Text>
                     ) : null}
                     <TextInput
@@ -2578,11 +2591,14 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
               {!tenantRoomPaid && tenantOverdueMonths <= 1 ? <Text style={s.rentCardDate}>This month</Text> : null}
             </View>
             <Text style={s.rentCardAmount}>
-              GH₵ {tenantRoomPaid ? tenantRoomInfo.rent_amount : Math.max(0, tenantRoomInfo.rent_amount - tenantPaidThisMonth)}
+              GH₵ {tenantRoomPaid ? tenantRoomInfo.rent_amount : tenantOwed.total}
             </Text>
-            {!tenantRoomPaid && tenantPaidThisMonth > 0 ? (
+            {!tenantRoomPaid && tenantOwed.months.length > 1 ? (
+              <Text style={s.rentCardRoom}>owed across {tenantOwed.months.length} months</Text>
+            ) : !tenantRoomPaid && tenantPaidThisMonth > 0 ? (
               <Text style={s.rentCardRoom}>of GH₵ {tenantRoomInfo.rent_amount} rent — GH₵ {tenantPaidThisMonth} paid so far</Text>
             ) : null}
+            {!tenantRoomPaid ? <RentOwedBreakdown breakdown={tenantOwed} textStyle={s.rentCardRoom} /> : null}
             <Text style={s.rentCardRoom}>{tenantRoomInfo.unit_type ?? 'Unit'} {tenantRoomInfo.room_number} — {tenantRoomInfo.property_name}</Text>
             {tenantRoomPaid ? (
               <View style={s.iconRow}>
@@ -2662,7 +2678,9 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
             <Text style={s.sectionTitle}>Payment History</Text>
             {!tenantRoomPaid ? (
               <Text style={[s.rentCardRoom, { paddingHorizontal: 16, marginBottom: 12 }]}>
-                GH₵ {Math.max(0, tenantRoomInfo.rent_amount - tenantPaidThisMonth)} remaining of GH₵ {tenantRoomInfo.rent_amount} for this month
+                {tenantOwed.months.length > 1
+                  ? `GH₵ ${tenantOwed.total} owed across ${tenantOwed.months.length} months`
+                  : `GH₵ ${tenantOwed.total} remaining of GH₵ ${tenantRoomInfo.rent_amount} for this month`}
               </Text>
             ) : null}
             <View style={s.historyList}>
@@ -2840,8 +2858,11 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
             />
           </View>
           <Text style={s.paymentRoom}>
-            GH₵ {remainingBalance} remaining of GH₵ {tenantRoomInfo?.rent_amount ?? 0} rent
+            {tenantOwed.months.length > 1
+              ? `GH₵ ${tenantOwed.total} owed across ${tenantOwed.months.length} months — this payment applies to ${formatMonthLabel(getCurrentMonthStart())}`
+              : `GH₵ ${remainingBalance} remaining of GH₵ ${tenantRoomInfo?.rent_amount ?? 0} rent`}
           </Text>
+          <RentOwedBreakdown breakdown={tenantOwed} textStyle={s.paymentRoom} />
           <Text style={s.paymentRoom}>{tenantRoomInfo?.unit_type ?? 'Unit'} {tenantRoomInfo?.room_number} — {tenantRoomInfo?.property_name}</Text>
         </View>
         <Text style={s.sectionTitle}>Choose Payment Method</Text>

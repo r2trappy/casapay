@@ -31,7 +31,7 @@ export function toLocalMsisdn(momoNumber: string): string {
 // Tenants have no email column — Paystack's Charge API requires one, so this
 // synthesizes a deterministic placeholder that's never actually emailed.
 export function placeholderEmail(phone: string): string {
-  return `${toLocalMsisdn(phone)}@casapay.app`;
+  return `${toLocalMsisdn(phone)}@casarentpay.app`;
 }
 
 export type PaystackChargeResponse = {

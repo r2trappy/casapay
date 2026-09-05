@@ -1,6 +1,6 @@
-# CasaPay
+# CasaRentPay
 
-CasaPay is a mobile app for rent collection and property management in Ghana. It helps tenants find rooms, request rentals, and pay rent, while landlords manage properties, rooms, tenancy, and payments from one dashboard.
+CasaRentPay is a mobile app for rent collection and property management in Ghana. It helps tenants find rooms, request rentals, and pay rent, while landlords manage properties, rooms, tenancy, and payments from one dashboard.
 
 ## Features
 - Tenant role flow and room request system

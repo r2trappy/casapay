@@ -83,8 +83,8 @@ Deno.serve(async (req) => {
     const propertyName = t.rooms.properties?.name ?? 'your property';
     const unit = `${t.rooms.unit_type ?? 'Unit'} ${t.rooms.room_number}`;
     const text = overdue > 1
-      ? `CasaPay: Hi ${t.full_name ?? 'there'}, your rent for ${unit} at ${propertyName} is overdue by ${overdue} months (GH₵${t.rooms.rent_amount}/month). Please pay in the app to avoid further delays.`
-      : `CasaPay: Hi ${t.full_name ?? 'there'}, your rent of GH₵${t.rooms.rent_amount} for ${unit} at ${propertyName} is due this month. Please pay in the app.`;
+      ? `CasaRentPay: Hi ${t.full_name ?? 'there'}, your rent for ${unit} at ${propertyName} is overdue by ${overdue} months (GH₵${t.rooms.rent_amount}/month). Please pay in the app to avoid further delays.`
+      : `CasaRentPay: Hi ${t.full_name ?? 'there'}, your rent of GH₵${t.rooms.rent_amount} for ${unit} at ${propertyName} is due this month. Please pay in the app.`;
 
     reminders.push({ phone: t.phone, message: text });
   }

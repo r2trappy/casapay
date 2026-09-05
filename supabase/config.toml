@@ -1,4 +1,4 @@
-project_id = "casapay"
+project_id = "casarentpay"
 
 [functions.paystack-initiate-payment]
 verify_jwt = true

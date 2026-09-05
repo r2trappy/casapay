@@ -375,7 +375,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
 
   // Only Paystack-collected payments (provider_transaction_id set) count
   // toward a landlord's withdrawable balance — manually logged cash/bank
-  // payments never touched CasaPay's Paystack account.
+  // payments never touched CasaRentPay's Paystack account.
   const totalEarnedAfterFee = landlordPaidThroughPaystack.reduce((sum, p) => sum + p.amount * (1 - PLATFORM_FEE_PERCENT), 0);
   const reservedWithdrawals = landlordWithdrawals
     .filter(w => w.status === 'pending' || w.status === 'paid')
@@ -1522,7 +1522,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   if (screen === 'splash') {
     return (
       <View style={s.container}>
-        <Text style={s.title}>Casapay</Text>
+        <Text style={s.title}>CasaRentPay</Text>
         <Text style={s.subtitle}>Rent payments, simplified.</Text>
       </View>
     );
@@ -1563,7 +1563,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   if (screen === 'roleSelect') {
     return (
       <View style={s.container}>
-        <Text style={s.heading}>Welcome to Casapay</Text>
+        <Text style={s.heading}>Welcome to CasaRentPay</Text>
         <Text style={s.subtitle}>How will you be using the app?</Text>
         <TouchableOpacity style={s.cardLandlord} onPress={() => { setRole('landlord'); if (!isSignedIn) setScreen('loginChoice'); }}>
           <Feather name="home" size={34} color={COLORS.emerald} style={s.cardIcon} />
@@ -1712,7 +1712,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
           <Feather name="chevron-left" size={18} color={COLORS.text} />
         </TouchableOpacity>
         <Text style={s.heading}>Welcome back</Text>
-        <Text style={s.subtitle}>Sign in to your Casapay account</Text>
+        <Text style={s.subtitle}>Sign in to your CasaRentPay account</Text>
         <View style={s.inputContainer}>
           <Text style={s.inputLabel}>Email Address</Text>
           <TextInput style={s.input} placeholder="your@email.com" placeholderTextColor={COLORS.textMuted} keyboardType="email-address" autoCapitalize="none" autoCorrect={false} value={email} onChangeText={setEmail} />
@@ -2097,7 +2097,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
               <View style={{ backgroundColor: COLORS.surface, borderWidth: 1, borderColor: 'rgba(52,211,153,0.35)', borderRadius: 22, padding: 20, marginBottom: 20 }}>
                 <Text style={s.paymentLabel}>Available Balance</Text>
                 <Text style={s.paymentAmount}>GH₵ {availableBalance.toLocaleString()}</Text>
-                <Text style={s.paymentRoom}>After CasaPay's {Math.round(PLATFORM_FEE_PERCENT * 100)}% platform fee on mobile money payments collected</Text>
+                <Text style={s.paymentRoom}>After CasaRentPay's {Math.round(PLATFORM_FEE_PERCENT * 100)}% platform fee on mobile money payments collected</Text>
               </View>
 
               <View style={s.inputContainer}>

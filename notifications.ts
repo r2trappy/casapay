@@ -28,7 +28,7 @@ export async function registerForPushNotifications() {
   }
 
   if (finalStatus !== 'granted') {
-    Alert.alert('Notifications Disabled', 'Enable notifications so CasaPay can remind you about rent');
+    Alert.alert('Notifications Disabled', 'Enable notifications so CasaRentPay can remind you about rent');
     return;
   }
 

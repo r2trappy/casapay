@@ -1,6 +1,6 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "name": "casapay",
+  "name": "casarentpay",
   "version": "1.0.0",
   "main": "index.ts",
   "scripts": {

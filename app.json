@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "casapay",
-    "slug": "casapay",
+    "name": "CasaRentPay",
+    "slug": "casarentpay",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",

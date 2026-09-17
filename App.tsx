@@ -6,7 +6,7 @@ import { File } from 'expo-file-system';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import { decode as decodeBase64 } from 'base64-arraybuffer';
 import { WebView } from 'react-native-webview';
-import { ClerkProvider, useAuth, useUser } from '@clerk/expo';
+import { ClerkProvider, useAuth, useUser, useSession } from '@clerk/expo';
 import { registerForPushNotifications, scheduleRentReminders } from './notifications';
 import { useSignIn, useSignUp } from '@clerk/expo/legacy';
 // Stores Clerk authentication tokens securely on the device
@@ -15,7 +15,7 @@ import { Feather } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useFonts, Outfit_500Medium, Outfit_600SemiBold, Outfit_700Bold } from '@expo-google-fonts/outfit';
 import { Manrope_400Regular, Manrope_500Medium, Manrope_600SemiBold, Manrope_700Bold } from '@expo-google-fonts/manrope';
-import { supabase } from './supabase';
+import { supabase, setSupabaseTokenGetter } from './supabase';
 import { computeTotalOwed, computeOverdueMonths, paidMonthsAtOrAboveRent, getMonthsBack, getCurrentMonthStart, formatMonthLabel, HISTORY_MONTHS_LOOKBACK, type OwedBreakdown } from './rentBalance';
 
 const CLERK_PUBLISHABLE_KEY = process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY!;
@@ -111,7 +111,7 @@ type RoomRequest = {
   tenants: { full_name: string | null; phone: string | null; age: number | null; occupation: string | null } | null;
 };
 type Payment = { id: number | string; room_id: number | string; tenant_id: number | string | null; amount: number; method: string; status: string; paid_for_month: string; paid_at: string | null; note: string | null; provider_transaction_id?: string | null };
-type Tenant = { id: number | string; clerk_user_id: string; full_name: string | null; phone: string | null; room_id: number | string | null; age: number | null; occupation: string | null; created_at?: string; room_assigned_at?: string | null };
+type Tenant = { id: number | string; clerk_user_id: string; full_name: string | null; phone: string | null; email?: string | null; room_id: number | string | null; age: number | null; occupation: string | null; created_at?: string; room_assigned_at?: string | null };
 type Withdrawal = { id: string; landlord_id: string; amount: number; momo_number: string; status: string; requested_at: string; paid_at: string | null };
 
 // getCurrentMonthStart, getMonthsBack, HISTORY_MONTHS_LOOKBACK,
@@ -183,6 +183,17 @@ function AppScreens() {
   const { user } = useUser();
   const { signIn, setActive } = useSignIn();
   const { signUp } = useSignUp();
+  const { session } = useSession();
+
+  // Keeps the shared Supabase client's bearer token in sync with Clerk's
+  // current session, so every supabase-js call (across the whole file)
+  // carries the signed-in user's Clerk identity once Supabase is configured
+  // to trust it - see setSupabaseTokenGetter in supabase.ts for why this is
+  // a registered getter rather than passed as a prop everywhere.
+  useEffect(() => {
+    setSupabaseTokenGetter(session ? () => session.getToken() : null);
+    return () => setSupabaseTokenGetter(null);
+  }, [session]);
 
   const [kycImage, setKycImage] = useState<string | null>(null);
   const [kycLoading, setKycLoading] = useState(false);
@@ -382,6 +393,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     (async () => {
       const clerkId = user.id;
       const newPhone = user.primaryPhoneNumber?.phoneNumber ?? '';
+      const newEmail = user.primaryEmailAddress?.emailAddress ?? '';
 
       const tryLandlord = async () => {
         const { data: landlordRow, error } = await supabase
@@ -416,10 +428,80 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         return false;
       };
 
+      // Re-links an existing profile to a new Clerk user id by matching on
+      // phone/email instead of clerk_user_id — covers a returning user whose
+      // Clerk account was recreated (e.g. the dev->production instance
+      // switch, where every user gets a brand new id). Called only after an
+      // exact clerk_user_id match already failed, so any row found here is
+      // by definition orphaned relative to this signed-in identity. Only
+      // relinks when exactly one profile matches; an ambiguous match falls
+      // through to "new user" rather than risk attaching someone's real
+      // payment history to the wrong account.
+      const tryRelinkLandlord = async () => {
+        if (!newPhone && !newEmail) return false;
+        const orFilters = [newPhone && `phone.eq.${newPhone}`, newEmail && `email.eq.${newEmail}`].filter(Boolean).join(',');
+        const { data: candidates, error } = await supabase
+          .from('landlords')
+          .select('id, full_name, photo_url')
+          .or(orFilters)
+          .limit(2);
+        if (cancelled) return true;
+        if (error) console.error(error);
+        if (candidates && candidates.length === 1) {
+          const match = candidates[0];
+          const { error: relinkError } = await supabase
+            .from('landlords')
+            .update({ clerk_user_id: clerkId, email: newEmail || null })
+            .eq('id', match.id);
+          if (relinkError) { console.error(relinkError); return false; }
+          setLandlordId(match.id);
+          setLandlordName(match.full_name ?? '');
+          setLandlordPhotoUrl(match.photo_url ?? null);
+          setRole('landlord');
+          setScreen('landlordDashboard');
+          return true;
+        }
+        if (candidates && candidates.length > 1) {
+          console.warn('tryRelinkLandlord: ambiguous match on phone/email, skipping auto-relink', { newPhone, newEmail });
+        }
+        return false;
+      };
+
+      const tryRelinkTenant = async () => {
+        if (!newPhone && !newEmail) return false;
+        const orFilters = [newPhone && `phone.eq.${newPhone}`, newEmail && `email.eq.${newEmail}`].filter(Boolean).join(',');
+        const { data: candidates, error } = await supabase
+          .from('tenants')
+          .select('id, full_name, phone, room_id')
+          .or(orFilters)
+          .limit(2);
+        if (cancelled) return true;
+        if (error) console.error(error);
+        if (candidates && candidates.length === 1) {
+          const match = candidates[0];
+          const { error: relinkError } = await supabase
+            .from('tenants')
+            .update({ clerk_user_id: clerkId, email: newEmail || null })
+            .eq('id', match.id);
+          if (relinkError) { console.error(relinkError); return false; }
+          setTenantProfileId(match.id);
+          setTenantName(match.full_name ?? '');
+          setTenantPhone(match.phone ?? '');
+          setTenantRoomId(match.room_id ? String(match.room_id) : null);
+          setRole('tenant');
+          setScreen('tenantDashboard');
+          return true;
+        }
+        if (candidates && candidates.length > 1) {
+          console.warn('tryRelinkTenant: ambiguous match on phone/email, skipping auto-relink', { newPhone, newEmail });
+        }
+        return false;
+      };
+
       const createLandlordProfile = async () => {
         const { data: created, error: createErr } = await supabase
           .from('landlords')
-          .insert({ clerk_user_id: clerkId, full_name: 'New User', phone: newPhone })
+          .insert({ clerk_user_id: clerkId, full_name: 'New User', phone: newPhone, email: newEmail || null })
           .select('id')
           .single();
         if (cancelled) return;
@@ -437,11 +519,13 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       // tenant profile, so we must not just check landlords first blindly.
       if (role === 'landlord') {
         if (await tryLandlord()) return;
+        if (await tryRelinkLandlord()) return;
         await createLandlordProfile();
         return;
       }
       if (role === 'tenant') {
         if (await tryTenant()) return;
+        if (await tryRelinkTenant()) return;
         // New tenant: collect name/age/occupation before creating the
         // profile, instead of silently defaulting to "New User".
         setScreen('completeProfile');
@@ -452,6 +536,8 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       // session) — check both, and fall back to role-select if neither exists.
       if (await tryLandlord()) return;
       if (await tryTenant()) return;
+      if (await tryRelinkLandlord()) return;
+      if (await tryRelinkTenant()) return;
       setScreen('roleSelect');
     })();
     return () => { cancelled = true; };
@@ -466,7 +552,10 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     // Typing a full "+"-prefixed number bypasses the Ghana prefix — lets you
     // sign in with a Clerk test number (e.g. +1 201-555-01XX, fixed code
     // 424242) without spending real SMS credits during development.
-    const fullPhone = phone.startsWith('+') ? phone : `+233${phone}`;
+    // Local Ghana numbers are written with a leading 0 (e.g. 0591068720),
+    // which must be dropped when prefixing +233 - otherwise the combined
+    // number has an extra digit and Clerk always rejects it as invalid.
+    const fullPhone = phone.startsWith('+') ? phone : `+233${phone.replace(/^0/, '')}`;
     try {
       const attempt = await signIn.create({ identifier: fullPhone });
       const phoneFactor = attempt.supportedFirstFactors?.find(
@@ -589,12 +678,14 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     setCompleteProfileError('');
     setCompleteProfileSaving(true);
     const newPhone = user.primaryPhoneNumber?.phoneNumber ?? '';
+    const newEmail = user.primaryEmailAddress?.emailAddress ?? '';
     const { data: created, error } = await supabase
       .from('tenants')
       .insert({
         clerk_user_id: user.id,
         full_name: newTenantName.trim(),
         phone: newPhone,
+        email: newEmail || null,
         age: parseInt(newTenantAge, 10),
         occupation: newTenantOccupation.trim(),
       })

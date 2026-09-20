@@ -16,6 +16,8 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useFonts, Outfit_500Medium, Outfit_600SemiBold, Outfit_700Bold } from '@expo-google-fonts/outfit';
 import { Manrope_400Regular, Manrope_500Medium, Manrope_600SemiBold, Manrope_700Bold } from '@expo-google-fonts/manrope';
 import { supabase, setSupabaseTokenGetter } from './supabase';
+import { clerkErrorMessage } from './clerkErrors';
+import { evaluatePassword, PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_BREACH_NOTE, STRENGTH_LABELS } from './passwordPolicy';
 import { computeTotalOwed, computeOverdueMonths, paidMonthsAtOrAboveRent, getMonthsBack, getCurrentMonthStart, formatMonthLabel, HISTORY_MONTHS_LOOKBACK, type OwedBreakdown } from './rentBalance';
 
 const CLERK_PUBLISHABLE_KEY = process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY!;
@@ -69,6 +71,85 @@ function RentOwedBreakdown({ breakdown, textStyle }: { breakdown: OwedBreakdown;
           {formatMonthLabel(m.month)}: GH₵{m.remaining} remaining ({m.amountPaid > 0 ? `GH₵${m.amountPaid} paid of GH₵${m.rentAmount}` : 'not yet paid'})
         </Text>
       ))}
+    </View>
+  );
+}
+
+// A password field with a show/hide toggle - used on every screen that
+// collects a password (sign up and sign in alike).
+function PasswordInput({
+  value,
+  onChangeText,
+  placeholder,
+  visible,
+  onToggleVisible,
+}: {
+  value: string;
+  onChangeText: (v: string) => void;
+  placeholder: string;
+  visible: boolean;
+  onToggleVisible: () => void;
+}) {
+  return (
+    <View style={{ position: 'relative', justifyContent: 'center' }}>
+      <TextInput
+        style={[s.input, { paddingRight: 44 }]}
+        placeholder={placeholder}
+        placeholderTextColor={COLORS.textMuted}
+        secureTextEntry={!visible}
+        autoCapitalize="none"
+        autoCorrect={false}
+        maxLength={PASSWORD_MAX_LENGTH}
+        value={value}
+        onChangeText={onChangeText}
+      />
+      <TouchableOpacity
+        onPress={onToggleVisible}
+        style={{ position: 'absolute', right: 14, padding: 4 }}
+        accessibilityLabel={visible ? 'Hide password' : 'Show password'}
+      >
+        <Feather name={visible ? 'eye-off' : 'eye'} size={18} color={COLORS.textMuted} />
+      </TouchableOpacity>
+    </View>
+  );
+}
+
+// Live checklist shown under a new password field, driven entirely by
+// passwordPolicy.ts (evaluatePassword) - the same rules the submit button
+// gates on, so this can never show something as satisfied that the backend
+// would still reject. A segmented strength meter backs the "not easily
+// guessable" rule, since strength is a spectrum Clerk judges holistically
+// (via zxcvbn), not a simple pass/fail character-class check.
+function PasswordChecklist({ password }: { password: string }) {
+  const { checks, score, strengthLabel } = evaluatePassword(password);
+  const strengthColors = [COLORS.red, COLORS.red, COLORS.amber, COLORS.emerald, COLORS.emerald];
+  return (
+    <View style={{ marginTop: -8, marginBottom: 16 }}>
+      {checks.map(check => (
+        <View key={check.key} style={s.iconRow}>
+          <Feather name={check.passed ? 'check-circle' : 'circle'} size={13} color={check.passed ? COLORS.emerald : COLORS.textMuted} />
+          <Text style={[s.passwordCheckText, check.passed && s.passwordCheckTextDone]}>{check.label}</Text>
+        </View>
+      ))}
+      {password.length > 0 ? (
+        <View style={{ flexDirection: 'row', gap: 4, marginTop: 6, marginBottom: 2 }}>
+          {STRENGTH_LABELS.slice(1).map((_, i) => (
+            <View
+              key={i}
+              style={{
+                flex: 1,
+                height: 4,
+                borderRadius: 2,
+                backgroundColor: i <= score ? strengthColors[score] : COLORS.surface3,
+              }}
+            />
+          ))}
+        </View>
+      ) : null}
+      <Text style={s.passwordHint}>
+        {password.length > 0 ? `Strength: ${strengthLabel}. ` : ''}
+        {PASSWORD_BREACH_NOTE}
+      </Text>
     </View>
   );
 }
@@ -164,30 +245,6 @@ function validateDateOfBirth(day: string, month: string, year: string): { error:
   const age = calculateAge(formatted);
   if (age === null || age < MIN_TENANT_AGE) return { error: `You must be at least ${MIN_TENANT_AGE} to use CasaRentPay.`, formatted: null };
   return { error: null, formatted };
-}
-
-// Clerk's short `errors[0].message` is often a near-useless fragment (e.g.
-// "is unknown" for a disabled/misconfigured parameter) - `longMessage`
-// consistently has the actually-readable text. A few especially common
-// sign-up/sign-in failures get an even friendlier translation on top;
-// anything else falls back to longMessage, then message, then the
-// caller-supplied fallback.
-function formatClerkError(err: any, fallback: string): string {
-  const first = err?.errors?.[0];
-  if (!first) return err?.message ?? fallback;
-  switch (first.code) {
-    case 'form_identifier_exists':
-      return 'An account with that email already exists. Try signing in instead.';
-    case 'form_password_pwned':
-      return 'That password has appeared in a data breach. Please choose a different one.';
-    case 'form_password_length_too_short':
-    case 'form_password_validation_failed':
-      return 'Password is too weak. Use at least 8 characters, mixing letters and numbers.';
-    case 'form_code_incorrect':
-      return 'That code is incorrect. Check the digits and try again.';
-    default:
-      return first.longMessage || first.message || fallback;
-  }
 }
 
 type BrowseProperty = {
@@ -308,7 +365,9 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [emailError, setEmailError] = useState('');
+  const [emailAlreadyRegistered, setEmailAlreadyRegistered] = useState(false);
 
   // null while we haven't checked AsyncStorage yet — the not-signed-in
   // routing branch below waits for this before picking onboarding vs
@@ -650,10 +709,10 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
           setOtp(['', '', '', '', '', '']);
           setScreen('otp');
         } catch (signUpErr: any) {
-          setAuthError(formatClerkError(signUpErr, 'Failed to start sign up'));
+          setAuthError(clerkErrorMessage(signUpErr, 'Failed to start sign up').message);
         }
       } else {
-        setAuthError(formatClerkError(err, 'Failed to start sign in'));
+        setAuthError(clerkErrorMessage(err, 'Failed to start sign in').message);
       }
     } finally {
       setAuthSubmitting(false);
@@ -681,7 +740,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         await setActive({ session: result.createdSessionId });
       }
     } catch (err: any) {
-      setAuthError(formatClerkError(err, 'Verification failed'));
+      setAuthError(clerkErrorMessage(err, 'Verification failed').message);
     } finally {
       setAuthSubmitting(false);
     }
@@ -697,8 +756,9 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   // account isn't created until that code is confirmed on 'emailVerify'.
   const handleEmailSignUp = async () => {
     setEmailError('');
+    setEmailAlreadyRegistered(false);
     if (!email.trim() || !password) return setEmailError('Enter your email and password.');
-    if (password.length < 8) return setEmailError('Password must be at least 8 characters.');
+    if (!evaluatePassword(password).isValid) return setEmailError('Choose a password that meets all the requirements below.');
     if (!signUp) return setEmailError('Email sign-up is not available right now.');
     setAuthSubmitting(true);
     try {
@@ -707,7 +767,9 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       setOtp(['', '', '', '', '', '']);
       setScreen('emailVerify');
     } catch (err: any) {
-      setEmailError(formatClerkError(err, 'Sign up failed. Please try again.'));
+      const info = clerkErrorMessage(err, 'Sign up failed. Please try again.');
+      setEmailError(info.message);
+      setEmailAlreadyRegistered(info.isEmailAlreadyRegistered);
     } finally {
       setAuthSubmitting(false);
     }
@@ -725,7 +787,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       if (result.status !== 'complete') throw new Error(`Unexpected status: ${result.status}`);
       await setActive({ session: result.createdSessionId });
     } catch (err: any) {
-      setAuthError(formatClerkError(err, 'Verification failed'));
+      setAuthError(clerkErrorMessage(err, 'Verification failed').message);
     } finally {
       setAuthSubmitting(false);
     }
@@ -741,7 +803,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       if (result.status !== 'complete' || !result.createdSessionId) throw new Error('Email verification is required before signing in.');
       await setActive({ session: result.createdSessionId });
     } catch (err: any) {
-      setEmailError(formatClerkError(err, 'Sign in failed. Check your email and password.'));
+      setEmailError(clerkErrorMessage(err, 'Sign in failed. Check your email and password.').message);
     } finally {
       setAuthSubmitting(false);
     }
@@ -1801,7 +1863,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
           <Text style={s.cardTitle}>Continue with Phone</Text>
           <Text style={s.cardDesc}>We'll text you a one-time code</Text>
         </TouchableOpacity>
-        <TouchableOpacity style={s.cardTenant} onPress={() => { setAuthError(''); setEmailError(''); setScreen('emailSignIn'); }}>
+        <TouchableOpacity style={s.cardTenant} onPress={() => { setAuthError(''); setEmailError(''); setEmailAlreadyRegistered(false); setScreen('emailSignIn'); }}>
           <Feather name="mail" size={30} color={COLORS.violet} style={s.cardIcon} />
           <Text style={s.cardTitle}>Continue with Email</Text>
           <Text style={s.cardDesc}>Sign in with email and password</Text>
@@ -1894,18 +1956,30 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         </View>
         <View style={s.inputContainer}>
           <Text style={s.inputLabel}>Password</Text>
-          <TextInput style={s.input} placeholder="Minimum 8 characters" placeholderTextColor={COLORS.textMuted} secureTextEntry value={password} onChangeText={setPassword} />
+          <PasswordInput
+            value={password}
+            onChangeText={setPassword}
+            placeholder={`Minimum ${PASSWORD_MIN_LENGTH} characters`}
+            visible={showPassword}
+            onToggleVisible={() => setShowPassword(v => !v)}
+          />
         </View>
+        <PasswordChecklist password={password} />
         <View nativeID="clerk-captcha" />
         {emailError ? <Text style={s.errorText}>{emailError}</Text> : null}
+        {emailAlreadyRegistered ? (
+          <TouchableOpacity onPress={() => { setEmailError(''); setEmailAlreadyRegistered(false); setScreen('emailSignIn'); }}>
+            <Text style={[s.resend, { textAlign: 'center', marginTop: -8, marginBottom: 16 }]}>Sign in instead →</Text>
+          </TouchableOpacity>
+        ) : null}
         <TouchableOpacity
-          style={[s.button, (!email.trim() || password.length < 8 || authSubmitting) && s.buttonDisabled]}
-          disabled={!email.trim() || password.length < 8 || authSubmitting}
+          style={[s.button, (!email.trim() || !evaluatePassword(password).isValid || authSubmitting) && s.buttonDisabled]}
+          disabled={!email.trim() || !evaluatePassword(password).isValid || authSubmitting}
           onPress={handleEmailSignUp}
         >
           <Text style={s.buttonText}>{authSubmitting ? 'Sending…' : 'Create Account →'}</Text>
         </TouchableOpacity>
-        <TouchableOpacity onPress={() => { setEmailError(''); setScreen('emailSignIn'); }}>
+        <TouchableOpacity onPress={() => { setEmailError(''); setEmailAlreadyRegistered(false); setScreen('emailSignIn'); }}>
           <Text style={s.resend}>Already have an account? Sign in</Text>
         </TouchableOpacity>
       </KeyboardAvoidingView>
@@ -1927,7 +2001,13 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         </View>
         <View style={s.inputContainer}>
           <Text style={s.inputLabel}>Password</Text>
-          <TextInput style={s.input} placeholder="Your password" placeholderTextColor={COLORS.textMuted} secureTextEntry value={password} onChangeText={setPassword} />
+          <PasswordInput
+            value={password}
+            onChangeText={setPassword}
+            placeholder="Your password"
+            visible={showPassword}
+            onToggleVisible={() => setShowPassword(v => !v)}
+          />
         </View>
         <View nativeID="clerk-captcha" />
         {emailError ? <Text style={s.errorText}>{emailError}</Text> : null}
@@ -1938,7 +2018,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         >
           <Text style={s.buttonText}>{authSubmitting ? 'Signing in…' : 'Sign In →'}</Text>
         </TouchableOpacity>
-        <TouchableOpacity onPress={() => { setEmailError(''); setScreen('emailSignUp'); }}>
+        <TouchableOpacity onPress={() => { setEmailError(''); setEmailAlreadyRegistered(false); setScreen('emailSignUp'); }}>
           <Text style={s.resend}>Don't have an account? Sign up</Text>
         </TouchableOpacity>
       </KeyboardAvoidingView>
@@ -3261,6 +3341,9 @@ const s = StyleSheet.create({
   buttonText: { color: '#06251C', fontSize: 16, fontFamily: FONT_DISPLAY },
   terms: { color: COLORS.textMuted, fontSize: 12, fontFamily: FONT_BODY_REGULAR, textAlign: 'center', lineHeight: 18 },
   errorText: { color: COLORS.red, fontSize: 13, fontFamily: FONT_BODY, textAlign: 'center', marginBottom: 16 },
+  passwordCheckText: { color: COLORS.textMuted, fontSize: 13, fontFamily: FONT_BODY },
+  passwordCheckTextDone: { color: COLORS.textSecondary },
+  passwordHint: { color: COLORS.textMuted, fontSize: 11, fontFamily: FONT_BODY_REGULAR, marginTop: 6 },
   photoPicker: { width: 120, height: 120, borderRadius: 18, backgroundColor: COLORS.surface, borderWidth: 2, borderColor: COLORS.border, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'flex-end', marginBottom: 24, overflow: 'hidden' },
   photoPickerPreview: { width: '100%', height: '100%', position: 'absolute' },
   photoPickerIcon: { marginBottom: 4 },

@@ -166,6 +166,30 @@ function validateDateOfBirth(day: string, month: string, year: string): { error:
   return { error: null, formatted };
 }
 
+// Clerk's short `errors[0].message` is often a near-useless fragment (e.g.
+// "is unknown" for a disabled/misconfigured parameter) - `longMessage`
+// consistently has the actually-readable text. A few especially common
+// sign-up/sign-in failures get an even friendlier translation on top;
+// anything else falls back to longMessage, then message, then the
+// caller-supplied fallback.
+function formatClerkError(err: any, fallback: string): string {
+  const first = err?.errors?.[0];
+  if (!first) return err?.message ?? fallback;
+  switch (first.code) {
+    case 'form_identifier_exists':
+      return 'An account with that email already exists. Try signing in instead.';
+    case 'form_password_pwned':
+      return 'That password has appeared in a data breach. Please choose a different one.';
+    case 'form_password_length_too_short':
+    case 'form_password_validation_failed':
+      return 'Password is too weak. Use at least 8 characters, mixing letters and numbers.';
+    case 'form_code_incorrect':
+      return 'That code is incorrect. Check the digits and try again.';
+    default:
+      return first.longMessage || first.message || fallback;
+  }
+}
+
 type BrowseProperty = {
   propertyId: number | string;
   name: string;
@@ -626,10 +650,10 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
           setOtp(['', '', '', '', '', '']);
           setScreen('otp');
         } catch (signUpErr: any) {
-          setAuthError(signUpErr?.errors?.[0]?.message ?? signUpErr.message ?? 'Failed to start sign up');
+          setAuthError(formatClerkError(signUpErr, 'Failed to start sign up'));
         }
       } else {
-        setAuthError(err?.errors?.[0]?.message ?? err.message ?? 'Failed to start sign in');
+        setAuthError(formatClerkError(err, 'Failed to start sign in'));
       }
     } finally {
       setAuthSubmitting(false);
@@ -657,7 +681,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         await setActive({ session: result.createdSessionId });
       }
     } catch (err: any) {
-      setAuthError(err?.errors?.[0]?.message ?? err.message ?? 'Verification failed');
+      setAuthError(formatClerkError(err, 'Verification failed'));
     } finally {
       setAuthSubmitting(false);
     }
@@ -683,7 +707,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       setOtp(['', '', '', '', '', '']);
       setScreen('emailVerify');
     } catch (err: any) {
-      setEmailError(err?.errors?.[0]?.message ?? err.message ?? 'Sign up failed. Please try again.');
+      setEmailError(formatClerkError(err, 'Sign up failed. Please try again.'));
     } finally {
       setAuthSubmitting(false);
     }
@@ -701,7 +725,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       if (result.status !== 'complete') throw new Error(`Unexpected status: ${result.status}`);
       await setActive({ session: result.createdSessionId });
     } catch (err: any) {
-      setAuthError(err?.errors?.[0]?.message ?? err.message ?? 'Verification failed');
+      setAuthError(formatClerkError(err, 'Verification failed'));
     } finally {
       setAuthSubmitting(false);
     }
@@ -717,7 +741,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       if (result.status !== 'complete' || !result.createdSessionId) throw new Error('Email verification is required before signing in.');
       await setActive({ session: result.createdSessionId });
     } catch (err: any) {
-      setEmailError(err?.errors?.[0]?.message ?? err.message ?? 'Sign in failed. Check your email and password.');
+      setEmailError(formatClerkError(err, 'Sign in failed. Check your email and password.'));
     } finally {
       setAuthSubmitting(false);
     }

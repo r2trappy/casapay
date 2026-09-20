@@ -47,7 +47,7 @@ Deno.serve(async (req) => {
 
   const { data: tenants, error: tenantsError } = await supabase
     .from('tenants')
-    .select('id, full_name, phone, room_assigned_at, room_id, rooms(rent_amount, room_number, unit_type, properties(name))')
+    .select('id, first_name, phone, room_assigned_at, room_id, rooms(rent_amount, room_number, unit_type, properties(name))')
     .not('room_id', 'is', null);
   if (tenantsError) return json({ error: tenantsError.message }, 500);
   if (!tenants || tenants.length === 0) return json({ sent: 0 });
@@ -83,8 +83,8 @@ Deno.serve(async (req) => {
     const propertyName = t.rooms.properties?.name ?? 'your property';
     const unit = `${t.rooms.unit_type ?? 'Unit'} ${t.rooms.room_number}`;
     const text = overdue > 1
-      ? `CasaRentPay: Hi ${t.full_name ?? 'there'}, your rent for ${unit} at ${propertyName} is overdue by ${overdue} months (GH₵${t.rooms.rent_amount}/month). Please pay in the app to avoid further delays.`
-      : `CasaRentPay: Hi ${t.full_name ?? 'there'}, your rent of GH₵${t.rooms.rent_amount} for ${unit} at ${propertyName} is due this month. Please pay in the app.`;
+      ? `CasaRentPay: Hi ${t.first_name ?? 'there'}, your rent for ${unit} at ${propertyName} is overdue by ${overdue} months (GH₵${t.rooms.rent_amount}/month). Please pay in the app to avoid further delays.`
+      : `CasaRentPay: Hi ${t.first_name ?? 'there'}, your rent of GH₵${t.rooms.rent_amount} for ${unit} at ${propertyName} is due this month. Please pay in the app.`;
 
     reminders.push({ phone: t.phone, message: text });
   }

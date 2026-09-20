@@ -108,16 +108,63 @@ type RoomRequest = {
   tenant_phone: string;
   status: string;
   created_at: string;
-  tenants: { full_name: string | null; phone: string | null; age: number | null; occupation: string | null } | null;
+  tenants: { first_name: string | null; last_name: string | null; phone: string | null; date_of_birth: string | null; occupation: string | null } | null;
 };
 type Payment = { id: number | string; room_id: number | string; tenant_id: number | string | null; amount: number; method: string; status: string; paid_for_month: string; paid_at: string | null; note: string | null; provider_transaction_id?: string | null };
-type Tenant = { id: number | string; clerk_user_id: string; full_name: string | null; phone: string | null; email?: string | null; room_id: number | string | null; age: number | null; occupation: string | null; created_at?: string; room_assigned_at?: string | null };
+type Tenant = { id: number | string; clerk_user_id: string; first_name: string | null; last_name: string | null; phone: string | null; email?: string | null; room_id: number | string | null; date_of_birth: string | null; occupation: string | null; created_at?: string; room_assigned_at?: string | null };
 type Withdrawal = { id: string; landlord_id: string; amount: number; momo_number: string; status: string; requested_at: string; paid_at: string | null };
 
 // getCurrentMonthStart, getMonthsBack, HISTORY_MONTHS_LOOKBACK,
 // computeOverdueMonths, and paidMonthsAtOrAboveRent live in ./rentBalance
 // now, alongside computeTotalOwed - kept there so the balance math can run
 // standalone under plain `node` for rentBalance.test.ts.
+
+// Builds a display name from first/last name parts, tolerating either
+// being missing (e.g. legacy single-word names backfilled with no
+// last_name) rather than showing a stray leading/trailing space.
+const formatFullName = (firstName: string | null | undefined, lastName?: string | null): string =>
+  [firstName, lastName].filter(Boolean).join(' ').trim();
+
+// Age is derived from date_of_birth on every read, never stored - a stored
+// age goes stale the moment a birthday passes. dateOfBirth is a
+// 'YYYY-MM-DD' string (as Postgres returns a `date` column). Returns null
+// if there's no birthdate on file yet.
+const calculateAge = (dateOfBirth: string | null | undefined): number | null => {
+  if (!dateOfBirth) return null;
+  const [year, month, day] = dateOfBirth.split('-').map(Number);
+  if (!year || !month || !day) return null;
+  const today = new Date();
+  let age = today.getFullYear() - year;
+  const hadBirthdayThisYear = today.getMonth() + 1 > month || (today.getMonth() + 1 === month && today.getDate() >= day);
+  if (!hadBirthdayThisYear) age--;
+  return age;
+};
+
+const MIN_TENANT_AGE = 18;
+
+// Validates a day/month/year triple typed into the Complete Your
+// Profile / Edit Profile forms: must be a real calendar date, not in the
+// future, and the tenant must be at least MIN_TENANT_AGE. Returns an error
+// message, or null if the date is valid. Returning the formatted
+// 'YYYY-MM-DD' string alongside lets callers avoid re-deriving it.
+function validateDateOfBirth(day: string, month: string, year: string): { error: string | null; formatted: string | null } {
+  const d = parseInt(day, 10);
+  const m = parseInt(month, 10);
+  const y = parseInt(year, 10);
+  if (!d || !m || !y) return { error: 'Enter your full date of birth.', formatted: null };
+  if (y < 1900 || y > 9999) return { error: 'Enter a valid year.', formatted: null };
+  const date = new Date(y, m - 1, d);
+  // Date rolls invalid day/month combinations over (e.g. Feb 30 -> Mar 2) -
+  // comparing the parts back out catches that instead of silently accepting it.
+  if (date.getFullYear() !== y || date.getMonth() !== m - 1 || date.getDate() !== d) {
+    return { error: 'Enter a valid date.', formatted: null };
+  }
+  if (date.getTime() > Date.now()) return { error: 'Date of birth cannot be in the future.', formatted: null };
+  const formatted = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const age = calculateAge(formatted);
+  if (age === null || age < MIN_TENANT_AGE) return { error: `You must be at least ${MIN_TENANT_AGE} to use CasaRentPay.`, formatted: null };
+  return { error: null, formatted };
+}
 
 type BrowseProperty = {
   propertyId: number | string;
@@ -284,8 +331,11 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     }
   }, [screen]);
 
-  const [newTenantName, setNewTenantName] = useState('');
-  const [newTenantAge, setNewTenantAge] = useState('');
+  const [newTenantFirstName, setNewTenantFirstName] = useState('');
+  const [newTenantLastName, setNewTenantLastName] = useState('');
+  const [newTenantDobDay, setNewTenantDobDay] = useState('');
+  const [newTenantDobMonth, setNewTenantDobMonth] = useState('');
+  const [newTenantDobYear, setNewTenantDobYear] = useState('');
   const [newTenantOccupation, setNewTenantOccupation] = useState('');
   const [completeProfileSaving, setCompleteProfileSaving] = useState(false);
   const [completeProfileError, setCompleteProfileError] = useState('');
@@ -413,12 +463,12 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
 
       const tryTenant = async () => {
         const { data: tenantRow, error } = await supabase
-          .from('tenants').select('id, full_name, phone, room_id').eq('clerk_user_id', clerkId).maybeSingle();
+          .from('tenants').select('id, first_name, last_name, phone, room_id').eq('clerk_user_id', clerkId).maybeSingle();
         if (cancelled) return true;
         if (error) console.error(error);
         if (tenantRow) {
           setTenantProfileId(tenantRow.id);
-          setTenantName(tenantRow.full_name ?? '');
+          setTenantName(formatFullName(tenantRow.first_name, tenantRow.last_name));
           setTenantPhone(tenantRow.phone ?? '');
           setTenantRoomId(tenantRow.room_id ? String(tenantRow.room_id) : null);
           setRole('tenant');
@@ -472,7 +522,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         const orFilters = [newPhone && `phone.eq.${newPhone}`, newEmail && `email.eq.${newEmail}`].filter(Boolean).join(',');
         const { data: candidates, error } = await supabase
           .from('tenants')
-          .select('id, full_name, phone, room_id')
+          .select('id, first_name, last_name, phone, room_id')
           .or(orFilters)
           .limit(2);
         if (cancelled) return true;
@@ -485,7 +535,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
             .eq('id', match.id);
           if (relinkError) { console.error(relinkError); return false; }
           setTenantProfileId(match.id);
-          setTenantName(match.full_name ?? '');
+          setTenantName(formatFullName(match.first_name, match.last_name));
           setTenantPhone(match.phone ?? '');
           setTenantRoomId(match.room_id ? String(match.room_id) : null);
           setRole('tenant');
@@ -526,8 +576,8 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       if (role === 'tenant') {
         if (await tryTenant()) return;
         if (await tryRelinkTenant()) return;
-        // New tenant: collect name/age/occupation before creating the
-        // profile, instead of silently defaulting to "New User".
+        // New tenant: collect name/date of birth/occupation before creating
+        // the profile, instead of silently defaulting to "New User".
         setScreen('completeProfile');
         return;
       }
@@ -676,6 +726,11 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   const handleCompleteProfile = async () => {
     if (!user) return;
     setCompleteProfileError('');
+    if (!newTenantFirstName.trim()) return setCompleteProfileError('Enter your first name.');
+    if (!newTenantLastName.trim()) return setCompleteProfileError('Enter your last name.');
+    const { error: dobError, formatted: dob } = validateDateOfBirth(newTenantDobDay, newTenantDobMonth, newTenantDobYear);
+    if (dobError) return setCompleteProfileError(dobError);
+    if (!newTenantOccupation.trim()) return setCompleteProfileError('Enter your occupation.');
     setCompleteProfileSaving(true);
     const newPhone = user.primaryPhoneNumber?.phoneNumber ?? '';
     const newEmail = user.primaryEmailAddress?.emailAddress ?? '';
@@ -683,10 +738,11 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       .from('tenants')
       .insert({
         clerk_user_id: user.id,
-        full_name: newTenantName.trim(),
+        first_name: newTenantFirstName.trim(),
+        last_name: newTenantLastName.trim(),
         phone: newPhone,
         email: newEmail || null,
-        age: parseInt(newTenantAge, 10),
+        date_of_birth: dob,
         occupation: newTenantOccupation.trim(),
       })
       .select('id')
@@ -697,11 +753,14 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       return;
     }
     setTenantProfileId(created.id);
-    setTenantName(newTenantName.trim());
+    setTenantName(formatFullName(newTenantFirstName.trim(), newTenantLastName.trim()));
     setTenantPhone(newPhone);
     setTenantRoomId(null);
-    setNewTenantName('');
-    setNewTenantAge('');
+    setNewTenantFirstName('');
+    setNewTenantLastName('');
+    setNewTenantDobDay('');
+    setNewTenantDobMonth('');
+    setNewTenantDobYear('');
     setNewTenantOccupation('');
     setScreen('tenantDashboard');
   };
@@ -711,11 +770,21 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     setEditProfileError('');
     const { data } = await supabase
       .from('tenants')
-      .select('full_name, age, occupation')
+      .select('first_name, last_name, date_of_birth, occupation')
       .eq('id', tenantProfileId)
       .maybeSingle();
-    setNewTenantName(data?.full_name ?? tenantName);
-    setNewTenantAge(data?.age ? String(data.age) : '');
+    setNewTenantFirstName(data?.first_name ?? '');
+    setNewTenantLastName(data?.last_name ?? '');
+    if (data?.date_of_birth) {
+      const [y, m, d] = data.date_of_birth.split('-');
+      setNewTenantDobYear(y);
+      setNewTenantDobMonth(String(parseInt(m, 10)));
+      setNewTenantDobDay(String(parseInt(d, 10)));
+    } else {
+      setNewTenantDobYear('');
+      setNewTenantDobMonth('');
+      setNewTenantDobDay('');
+    }
     setNewTenantOccupation(data?.occupation ?? '');
     setScreen('editProfile');
   };
@@ -723,12 +792,18 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   const handleUpdateProfile = async () => {
     if (!tenantProfileId) return;
     setEditProfileError('');
+    if (!newTenantFirstName.trim()) return setEditProfileError('Enter your first name.');
+    if (!newTenantLastName.trim()) return setEditProfileError('Enter your last name.');
+    const { error: dobError, formatted: dob } = validateDateOfBirth(newTenantDobDay, newTenantDobMonth, newTenantDobYear);
+    if (dobError) return setEditProfileError(dobError);
+    if (!newTenantOccupation.trim()) return setEditProfileError('Enter your occupation.');
     setEditProfileSaving(true);
     const { error } = await supabase
       .from('tenants')
       .update({
-        full_name: newTenantName.trim(),
-        age: parseInt(newTenantAge, 10),
+        first_name: newTenantFirstName.trim(),
+        last_name: newTenantLastName.trim(),
+        date_of_birth: dob,
         occupation: newTenantOccupation.trim(),
       })
       .eq('id', tenantProfileId);
@@ -737,7 +812,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       setEditProfileError(error.message);
       return;
     }
-    setTenantName(newTenantName.trim());
+    setTenantName(formatFullName(newTenantFirstName.trim(), newTenantLastName.trim()));
     setScreen('tenantDashboard');
   };
 
@@ -751,8 +826,11 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     setTenantPhone('');
     setTenantRoomId(null);
     setTenantRoomInfo(null);
-    setNewTenantName('');
-    setNewTenantAge('');
+    setNewTenantFirstName('');
+    setNewTenantLastName('');
+    setNewTenantDobDay('');
+    setNewTenantDobMonth('');
+    setNewTenantDobYear('');
     setNewTenantOccupation('');
     setRole(null);
     setPhone('');
@@ -1182,7 +1260,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     }
     const { data, error } = await supabase
       .from('room_requests')
-      .select('*, tenants(full_name, phone, age, occupation)')
+      .select('*, tenants(first_name, last_name, phone, date_of_birth, occupation)')
       .eq('status', 'pending')
       .in('room_id', roomIds);
     if (error) console.error(error);
@@ -1889,12 +1967,20 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
           <Text style={s.heading}>Complete Your Profile</Text>
           <Text style={s.subtitle}>Landlords use this to confirm who's renting before approving a request</Text>
           <View style={s.inputContainer}>
-            <Text style={s.inputLabel}>Full Name</Text>
-            <TextInput style={s.input} placeholder="e.g. Ama Serwaa" placeholderTextColor={COLORS.textMuted} value={newTenantName} onChangeText={setNewTenantName} autoCorrect={false} />
+            <Text style={s.inputLabel}>First Name</Text>
+            <TextInput style={s.input} placeholder="e.g. Ama" placeholderTextColor={COLORS.textMuted} value={newTenantFirstName} onChangeText={setNewTenantFirstName} autoCorrect={false} />
           </View>
           <View style={s.inputContainer}>
-            <Text style={s.inputLabel}>Age</Text>
-            <TextInput style={s.input} placeholder="e.g. 27" placeholderTextColor={COLORS.textMuted} keyboardType="number-pad" value={newTenantAge} onChangeText={setNewTenantAge} />
+            <Text style={s.inputLabel}>Last Name</Text>
+            <TextInput style={s.input} placeholder="e.g. Serwaa" placeholderTextColor={COLORS.textMuted} value={newTenantLastName} onChangeText={setNewTenantLastName} autoCorrect={false} />
+          </View>
+          <View style={s.inputContainer}>
+            <Text style={s.inputLabel}>Date of Birth</Text>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TextInput style={[s.input, { flex: 1 }]} placeholder="DD" placeholderTextColor={COLORS.textMuted} keyboardType="number-pad" maxLength={2} value={newTenantDobDay} onChangeText={setNewTenantDobDay} />
+              <TextInput style={[s.input, { flex: 1 }]} placeholder="MM" placeholderTextColor={COLORS.textMuted} keyboardType="number-pad" maxLength={2} value={newTenantDobMonth} onChangeText={setNewTenantDobMonth} />
+              <TextInput style={[s.input, { flex: 1.4 }]} placeholder="YYYY" placeholderTextColor={COLORS.textMuted} keyboardType="number-pad" maxLength={4} value={newTenantDobYear} onChangeText={setNewTenantDobYear} />
+            </View>
           </View>
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Occupation</Text>
@@ -1902,11 +1988,8 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
           </View>
           {completeProfileError ? <Text style={s.errorText}>{completeProfileError}</Text> : null}
           <TouchableOpacity
-            style={[
-              s.button,
-              (completeProfileSaving || !newTenantName.trim() || !(parseInt(newTenantAge, 10) > 0) || !newTenantOccupation.trim()) && s.buttonDisabled,
-            ]}
-            disabled={completeProfileSaving || !newTenantName.trim() || !(parseInt(newTenantAge, 10) > 0) || !newTenantOccupation.trim()}
+            style={[s.button, completeProfileSaving && s.buttonDisabled]}
+            disabled={completeProfileSaving}
             onPress={handleCompleteProfile}
           >
             <Text style={s.buttonText}>{completeProfileSaving ? 'Saving…' : 'Continue →'}</Text>
@@ -1925,12 +2008,20 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         <ScrollView style={{ flex: 1, width: '100%' }} contentContainerStyle={{ alignItems: 'center', paddingTop: 60, paddingBottom: 24 }}>
           <Text style={s.heading}>Edit Profile</Text>
           <View style={s.inputContainer}>
-            <Text style={s.inputLabel}>Full Name</Text>
-            <TextInput style={s.input} placeholder="e.g. Ama Serwaa" placeholderTextColor={COLORS.textMuted} value={newTenantName} onChangeText={setNewTenantName} autoCorrect={false} />
+            <Text style={s.inputLabel}>First Name</Text>
+            <TextInput style={s.input} placeholder="e.g. Ama" placeholderTextColor={COLORS.textMuted} value={newTenantFirstName} onChangeText={setNewTenantFirstName} autoCorrect={false} />
           </View>
           <View style={s.inputContainer}>
-            <Text style={s.inputLabel}>Age</Text>
-            <TextInput style={s.input} placeholder="e.g. 27" placeholderTextColor={COLORS.textMuted} keyboardType="number-pad" value={newTenantAge} onChangeText={setNewTenantAge} />
+            <Text style={s.inputLabel}>Last Name</Text>
+            <TextInput style={s.input} placeholder="e.g. Serwaa" placeholderTextColor={COLORS.textMuted} value={newTenantLastName} onChangeText={setNewTenantLastName} autoCorrect={false} />
+          </View>
+          <View style={s.inputContainer}>
+            <Text style={s.inputLabel}>Date of Birth</Text>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TextInput style={[s.input, { flex: 1 }]} placeholder="DD" placeholderTextColor={COLORS.textMuted} keyboardType="number-pad" maxLength={2} value={newTenantDobDay} onChangeText={setNewTenantDobDay} />
+              <TextInput style={[s.input, { flex: 1 }]} placeholder="MM" placeholderTextColor={COLORS.textMuted} keyboardType="number-pad" maxLength={2} value={newTenantDobMonth} onChangeText={setNewTenantDobMonth} />
+              <TextInput style={[s.input, { flex: 1.4 }]} placeholder="YYYY" placeholderTextColor={COLORS.textMuted} keyboardType="number-pad" maxLength={4} value={newTenantDobYear} onChangeText={setNewTenantDobYear} />
+            </View>
           </View>
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Occupation</Text>
@@ -1938,11 +2029,8 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
           </View>
           {editProfileError ? <Text style={s.errorText}>{editProfileError}</Text> : null}
           <TouchableOpacity
-            style={[
-              s.button,
-              (editProfileSaving || !newTenantName.trim() || !(parseInt(newTenantAge, 10) > 0) || !newTenantOccupation.trim()) && s.buttonDisabled,
-            ]}
-            disabled={editProfileSaving || !newTenantName.trim() || !(parseInt(newTenantAge, 10) > 0) || !newTenantOccupation.trim()}
+            style={[s.button, editProfileSaving && s.buttonDisabled]}
+            disabled={editProfileSaving}
             onPress={handleUpdateProfile}
           >
             <Text style={s.buttonText}>{editProfileSaving ? 'Saving…' : 'Save Changes'}</Text>
@@ -2158,11 +2246,11 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
                   <View style={s.iconRow}>
                     <Feather name="user-plus" size={12} color={COLORS.textSecondary} />
                     <Text style={s.requestText}>
-                      {rq.tenants?.full_name ?? rq.tenant_name} · {rq.tenants?.phone ?? rq.tenant_phone}
+                      {rq.tenants ? formatFullName(rq.tenants.first_name, rq.tenants.last_name) || rq.tenant_name : rq.tenant_name} · {rq.tenants?.phone ?? rq.tenant_phone}
                     </Text>
                   </View>
                   <Text style={s.requestSubText}>
-                    {rq.tenants?.age ? `${rq.tenants.age} yrs old` : 'Age not set'} · {rq.tenants?.occupation ?? 'Occupation not set'}
+                    {calculateAge(rq.tenants?.date_of_birth) !== null ? `${calculateAge(rq.tenants?.date_of_birth)} yrs old` : 'Age not set'} · {rq.tenants?.occupation ?? 'Occupation not set'}
                   </Text>
                   <View style={s.roomEditActions}>
                     <TouchableOpacity style={s.roomEditSaveBtn} onPress={() => handleApproveRequestGlobal(rq)} disabled={requestActionId === rq.id}>
@@ -2426,7 +2514,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
               {room.is_occupied && occupant ? (
                 <View style={s.iconRow}>
                   <Feather name="user" size={12} color={COLORS.textSecondary} />
-                  <Text style={s.roomTenantInfo}>{occupant.full_name} · {occupant.phone}</Text>
+                  <Text style={s.roomTenantInfo}>{formatFullName(occupant.first_name, occupant.last_name)} · {occupant.phone}</Text>
                 </View>
               ) : null}
 
@@ -2538,11 +2626,11 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
                       <View style={s.iconRow}>
                         <Feather name="user-plus" size={12} color={COLORS.textSecondary} />
                         <Text style={s.requestText}>
-                          {rq.tenants?.full_name ?? rq.tenant_name} · {rq.tenants?.phone ?? rq.tenant_phone}
+                          {rq.tenants ? formatFullName(rq.tenants.first_name, rq.tenants.last_name) || rq.tenant_name : rq.tenant_name} · {rq.tenants?.phone ?? rq.tenant_phone}
                         </Text>
                       </View>
                       <Text style={s.requestSubText}>
-                        {rq.tenants?.age ? `${rq.tenants.age} yrs old` : 'Age not set'} · {rq.tenants?.occupation ?? 'Occupation not set'}
+                        {calculateAge(rq.tenants?.date_of_birth) !== null ? `${calculateAge(rq.tenants?.date_of_birth)} yrs old` : 'Age not set'} · {rq.tenants?.occupation ?? 'Occupation not set'}
                       </Text>
                       <View style={s.roomEditActions}>
                         <TouchableOpacity style={s.roomEditSaveBtn} onPress={() => handleApproveRequest(rq)} disabled={requestActionId === rq.id}>
@@ -2577,7 +2665,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
                 </View>
               ) : confirmVacateRoomId === room.id ? (
                 <View>
-                  <Text style={s.confirmDeleteText}>End tenancy for {occupant?.full_name ?? 'this tenant'}? They'll be free to request a new room.</Text>
+                  <Text style={s.confirmDeleteText}>End tenancy for {occupant ? (formatFullName(occupant.first_name, occupant.last_name) || 'this tenant') : 'this tenant'}? They'll be free to request a new room.</Text>
                   <View style={s.roomEditActions}>
                     <TouchableOpacity style={s.roomEditSaveBtn} onPress={() => setConfirmVacateRoomId(null)}>
                       <Text style={s.roomEditSaveBtnText}>Cancel</Text>

@@ -396,7 +396,8 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   const [landlordId, setLandlordId] = useState<string | null>(null);
   const [landlordName, setLandlordName] = useState('');
   const [landlordPhotoUrl, setLandlordPhotoUrl] = useState<string | null>(null);
-  const [editLandlordName, setEditLandlordName] = useState('');
+  const [editLandlordFirstName, setEditLandlordFirstName] = useState('');
+  const [editLandlordLastName, setEditLandlordLastName] = useState('');
   const [editLandlordPhotoUri, setEditLandlordPhotoUri] = useState('');
   const [editLandlordPhotoUrl, setEditLandlordPhotoUrl] = useState('');
   const [editLandlordSaving, setEditLandlordSaving] = useState(false);
@@ -542,12 +543,12 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
 
       const tryLandlord = async () => {
         const { data: landlordRow, error } = await supabase
-          .from('landlords').select('id, full_name, photo_url').eq('clerk_user_id', clerkId).maybeSingle();
+          .from('landlords').select('id, first_name, last_name, photo_url').eq('clerk_user_id', clerkId).maybeSingle();
         if (cancelled) return true;
         if (error) console.error(error);
         if (landlordRow) {
           setLandlordId(landlordRow.id);
-          setLandlordName(landlordRow.full_name ?? '');
+          setLandlordName(formatFullName(landlordRow.first_name, landlordRow.last_name));
           setLandlordPhotoUrl(landlordRow.photo_url ?? null);
           setRole('landlord');
           setScreen('landlordDashboard');
@@ -587,7 +588,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         const orFilters = [newPhone && `phone.eq.${newPhone}`, newEmail && `email.eq.${newEmail}`].filter(Boolean).join(',');
         const { data: candidates, error } = await supabase
           .from('landlords')
-          .select('id, full_name, photo_url')
+          .select('id, first_name, last_name, photo_url')
           .or(orFilters)
           .limit(2);
         if (cancelled) return true;
@@ -600,7 +601,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
             .eq('id', match.id);
           if (relinkError) { console.error(relinkError); return false; }
           setLandlordId(match.id);
-          setLandlordName(match.full_name ?? '');
+          setLandlordName(formatFullName(match.first_name, match.last_name));
           setLandlordPhotoUrl(match.photo_url ?? null);
           setRole('landlord');
           setScreen('landlordDashboard');
@@ -646,7 +647,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       const createLandlordProfile = async () => {
         const { data: created, error: createErr } = await supabase
           .from('landlords')
-          .insert({ clerk_user_id: clerkId, full_name: 'New User', phone: newPhone, email: newEmail || null })
+          .insert({ clerk_user_id: clerkId, first_name: 'New User', phone: newPhone, email: newEmail || null })
           .select('id')
           .single();
         if (cancelled) return;
@@ -1264,11 +1265,18 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     }
   };
 
-  const openEditLandlordProfile = () => {
-    setEditLandlordName(landlordName);
+  const openEditLandlordProfile = async () => {
+    setEditLandlordError('');
     setEditLandlordPhotoUri(landlordPhotoUrl ?? '');
     setEditLandlordPhotoUrl(landlordPhotoUrl ?? '');
-    setEditLandlordError('');
+    // Re-fetches rather than re-splitting the joined display name
+    // (landlordName) - a multi-word last name can't be losslessly
+    // recovered by splitting "First Last Names" back apart.
+    if (landlordId) {
+      const { data } = await supabase.from('landlords').select('first_name, last_name').eq('id', landlordId).maybeSingle();
+      setEditLandlordFirstName(data?.first_name ?? '');
+      setEditLandlordLastName(data?.last_name ?? '');
+    }
     setScreen('editLandlordProfile');
   };
 
@@ -1291,17 +1299,22 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   const handleUpdateLandlordProfile = async () => {
     if (!landlordId) return;
     setEditLandlordError('');
+    if (!editLandlordFirstName.trim()) return setEditLandlordError('Enter your first name.');
     setEditLandlordSaving(true);
     const { error } = await supabase
       .from('landlords')
-      .update({ full_name: editLandlordName.trim(), photo_url: editLandlordPhotoUrl || null })
+      .update({
+        first_name: editLandlordFirstName.trim(),
+        last_name: editLandlordLastName.trim() || null,
+        photo_url: editLandlordPhotoUrl || null,
+      })
       .eq('id', landlordId);
     setEditLandlordSaving(false);
     if (error) {
       setEditLandlordError(supabaseErrorMessage(error, 'Could not save your profile. Please try again.'));
       return;
     }
-    setLandlordName(editLandlordName.trim());
+    setLandlordName(formatFullName(editLandlordFirstName.trim(), editLandlordLastName.trim()));
     setLandlordPhotoUrl(editLandlordPhotoUrl || null);
     setScreen('landlordDashboard');
   };
@@ -2323,14 +2336,18 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
           </TouchableOpacity>
 
           <View style={s.inputContainer}>
-            <Text style={s.inputLabel}>Full Name</Text>
-            <TextInput style={s.input} placeholder="e.g. Kwame Mensah" placeholderTextColor={COLORS.textMuted} value={editLandlordName} onChangeText={setEditLandlordName} autoCorrect={false} />
+            <Text style={s.inputLabel}>First Name</Text>
+            <TextInput style={s.input} placeholder="e.g. Kwame" placeholderTextColor={COLORS.textMuted} value={editLandlordFirstName} onChangeText={setEditLandlordFirstName} autoCorrect={false} />
+          </View>
+          <View style={s.inputContainer}>
+            <Text style={s.inputLabel}>Last Name</Text>
+            <TextInput style={s.input} placeholder="e.g. Mensah" placeholderTextColor={COLORS.textMuted} value={editLandlordLastName} onChangeText={setEditLandlordLastName} autoCorrect={false} />
           </View>
 
           {editLandlordError ? <Text style={s.errorText}>{editLandlordError}</Text> : null}
           <TouchableOpacity
-            style={[s.button, (editLandlordSaving || photoUploading || !editLandlordName.trim()) && s.buttonDisabled]}
-            disabled={editLandlordSaving || photoUploading || !editLandlordName.trim()}
+            style={[s.button, (editLandlordSaving || photoUploading || !editLandlordFirstName.trim()) && s.buttonDisabled]}
+            disabled={editLandlordSaving || photoUploading || !editLandlordFirstName.trim()}
             onPress={handleUpdateLandlordProfile}
           >
             <Text style={s.buttonText}>{editLandlordSaving ? 'Saving…' : 'Save Changes'}</Text>

@@ -207,6 +207,24 @@ type Withdrawal = { id: string; landlord_id: string; amount: number; momo_number
 const formatFullName = (firstName: string | null | undefined, lastName?: string | null): string =>
   [firstName, lastName].filter(Boolean).join(' ').trim();
 
+// Ghana mobile numbers are 9 significant digits, conventionally written
+// locally with a leading 0 (e.g. 0591068720) - the same local-MSISDN shape
+// _shared/paystack.ts's toLocalMsisdn produces server-side for Paystack
+// charges. withdrawals.momo_number never went through any such
+// normalization or real format check (only a bare `.length < 9`), so a
+// typo could land in the DB unnoticed - risky given payout is fulfilled
+// manually by a human reading this field. Strips non-digits, accepts
+// either a 9-digit number or one already carrying its leading 0, and
+// returns the normalized 0XXXXXXXXX form, or null if it isn't a
+// plausible Ghana mobile number.
+function normalizeGhanaMomoNumber(input: string): string | null {
+  let digits = input.replace(/\D/g, '');
+  if (digits.startsWith('233') && digits.length === 12) digits = digits.slice(3);
+  if (digits.startsWith('0') && digits.length === 10) digits = digits.slice(1);
+  if (digits.length !== 9) return null;
+  return `0${digits}`;
+}
+
 // Age is derived from date_of_birth on every read, never stored - a stored
 // age goes stale the moment a birthday passes. dateOfBirth is a
 // 'YYYY-MM-DD' string (as Postgres returns a `date` column). Returns null
@@ -1563,8 +1581,9 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       setWithdrawError(`You can withdraw at most GH₵${availableBalance} right now.`);
       return;
     }
-    if (withdrawMomoNumber.length < 9) {
-      setWithdrawError('Enter a valid mobile money number.');
+    const normalizedMomoNumber = normalizeGhanaMomoNumber(withdrawMomoNumber);
+    if (!normalizedMomoNumber) {
+      setWithdrawError('Enter a valid 9-digit mobile money number (e.g. 0591068720).');
       return;
     }
     setWithdrawSubmitting(true);
@@ -1572,7 +1591,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     const { error } = await supabase.from('withdrawals').insert({
       landlord_id: landlordId,
       amount,
-      momo_number: withdrawMomoNumber,
+      momo_number: normalizedMomoNumber,
       status: 'pending',
     });
     setWithdrawSubmitting(false);

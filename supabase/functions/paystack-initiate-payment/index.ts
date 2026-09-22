@@ -15,6 +15,14 @@ const getCurrentMonthStart = () => {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
 };
 
+// This function is only reachable with the public anon key (bundled in the
+// app), so nothing stops it being hammered directly. Edge Functions are
+// stateless across instances (no shared in-memory counter would actually
+// work here), so the rate limit is backed by the payments table itself -
+// no new table needed, since every attempt already writes a row.
+const RATE_LIMIT_WINDOW_MINUTES = 5;
+const RATE_LIMIT_MAX_ATTEMPTS = 5;
+
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -74,6 +82,22 @@ Deno.serve(async (req) => {
     Deno.env.get('SUPABASE_URL')!,
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
   );
+
+  // Only new-payment attempts count against the limit - resubmitting an
+  // OTP for an already-started payment isn't a new attempt at initiating
+  // a charge, and blocking retries there would strand a tenant mid-flow.
+  if (!paymentId) {
+    const windowStart = new Date(Date.now() - RATE_LIMIT_WINDOW_MINUTES * 60 * 1000).toISOString();
+    const { count, error: rateLimitError } = await supabase
+      .from('payments')
+      .select('id', { count: 'exact', head: true })
+      .eq('tenant_id', tenantId)
+      .gte('created_at', windowStart);
+    if (rateLimitError) return json({ error: 'Could not verify request rate.' }, 500);
+    if ((count ?? 0) >= RATE_LIMIT_MAX_ATTEMPTS) {
+      return json({ error: 'Too many payment attempts. Please wait a few minutes and try again.' }, 429);
+    }
+  }
 
   // Reuse the pending row (and its stored Paystack reference) if we're
   // resubmitting an OTP for a payment already started; otherwise start a new one.

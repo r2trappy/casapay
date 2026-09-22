@@ -340,18 +340,29 @@ setKycImage(result.assets[0].uri);
 };
 
 const submitKyc = async () => {
-if (!kycImage) return;
+if (!kycImage || !tenantProfileId) return;
 setKycLoading(true);
 try {
 const response = await fetch(kycImage);
 const blob = await response.blob();
-const fileName = `kyc_${Date.now()}.jpg`;
-const { error } = await supabase.storage
+// Scoped under the tenant's own id so the storage RLS policy (which
+// only allows a tenant to write/read paths starting with their own id)
+// can actually restrict this to them - a flat filename gave every
+// upload the same access as every other, and no way to tell whose
+// document a given file even was.
+const filePath = `${tenantProfileId}/${Date.now()}.jpg`;
+const { error: uploadError } = await supabase.storage
 .from('kyc-documents')
-.upload(fileName, blob, { contentType: 'image/jpeg' });
-if (error) throw error;
+.upload(filePath, blob, { contentType: 'image/jpeg' });
+if (uploadError) throw uploadError;
+const { error: dbError } = await supabase
+.from('tenants')
+.update({ kyc_status: 'pending', kyc_submitted_at: new Date().toISOString(), kyc_document_path: filePath })
+.eq('id', tenantProfileId);
+if (dbError) throw dbError;
 setKycSuccess(true);
 } catch (err) {
+console.error('KYC upload failed:', err);
 Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your connection and try again.');
 } finally {
   setKycLoading(false)}

@@ -60,6 +60,15 @@ Deno.serve(async (req) => {
   if (!tenantId || !roomId || !amount || !provider || !momoNumber) {
     return json({ error: 'tenantId, roomId, amount, provider and momoNumber are required.' }, 400);
   }
+  // `!amount` above only rejects 0 - a negative number is truthy, so it
+  // passes that check. The UI's "can't pay more than what's owed" cap is
+  // client-side only and trivially bypassed by calling this function
+  // directly with the anon key, so both the type/sign and the real
+  // remaining-balance cap have to be enforced here too, not trusted from
+  // the client's claimed amount.
+  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
+    return json({ error: 'amount must be a positive number.' }, 400);
+  }
 
   const supabase = createClient(
     Deno.env.get('SUPABASE_URL')!,
@@ -87,6 +96,22 @@ Deno.serve(async (req) => {
     activePaymentId = String(existing.id);
     existingReference = existing.provider_transaction_id;
   } else {
+    // Re-derive the real remaining balance for this room's current month
+    // server-side rather than trusting the client's claimed amount - the
+    // client only ever offers a "remaining" figure as a UI convenience.
+    const currentMonth = getCurrentMonthStart();
+    const [{ data: room, error: roomError }, { data: existingPayments, error: paymentsError }] = await Promise.all([
+      supabase.from('rooms').select('rent_amount').eq('id', roomId).maybeSingle(),
+      supabase.from('payments').select('amount').eq('room_id', roomId).eq('status', 'paid').eq('paid_for_month', currentMonth),
+    ]);
+    if (roomError || !room) return json({ error: 'Room not found.' }, 404);
+    if (paymentsError) return json({ error: 'Could not verify remaining balance.' }, 500);
+    const alreadyPaid = (existingPayments ?? []).reduce((sum, p) => sum + p.amount, 0);
+    const remaining = Math.max(0, room.rent_amount - alreadyPaid);
+    if (amount > remaining) {
+      return json({ error: `Amount exceeds the remaining balance of GH₵${remaining} for this month.` }, 400);
+    }
+
     const externalRef = crypto.randomUUID();
     const { data: created, error } = await supabase
       .from('payments')

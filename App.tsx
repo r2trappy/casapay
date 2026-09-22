@@ -17,6 +17,7 @@ import { useFonts, Outfit_500Medium, Outfit_600SemiBold, Outfit_700Bold } from '
 import { Manrope_400Regular, Manrope_500Medium, Manrope_600SemiBold, Manrope_700Bold } from '@expo-google-fonts/manrope';
 import { supabase, setSupabaseTokenGetter } from './supabase';
 import { clerkErrorMessage } from './clerkErrors';
+import { supabaseErrorMessage, edgeFunctionErrorMessage } from './supabaseErrors';
 import { evaluatePassword, PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_BREACH_NOTE, STRENGTH_LABELS } from './passwordPolicy';
 import { computeTotalOwed, computeOverdueMonths, paidMonthsAtOrAboveRent, getMonthsBack, getCurrentMonthStart, formatMonthLabel, HISTORY_MONTHS_LOOKBACK, type OwedBreakdown } from './rentBalance';
 
@@ -639,7 +640,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
           .single();
         if (cancelled) return;
         if (createErr || !created) {
-          setAuthError(`Signed in, but couldn't create your landlord profile: ${createErr?.message ?? 'unknown error'}`);
+          setAuthError(`Signed in, but couldn't create your landlord profile: ${supabaseErrorMessage(createErr, 'unknown error')}`);
           return;
         }
         setLandlordId(created.id);
@@ -835,7 +836,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       .single();
     setCompleteProfileSaving(false);
     if (error || !created) {
-      setCompleteProfileError(error?.message ?? 'Failed to save profile');
+      setCompleteProfileError(supabaseErrorMessage(error, 'Failed to save profile. Please try again.'));
       return;
     }
     setTenantProfileId(created.id);
@@ -895,7 +896,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       .eq('id', tenantProfileId);
     setEditProfileSaving(false);
     if (error) {
-      setEditProfileError(error.message);
+      setEditProfileError(supabaseErrorMessage(error, 'Could not save your profile. Please try again.'));
       return;
     }
     setTenantName(formatFullName(newTenantFirstName.trim(), newTenantLastName.trim()));
@@ -1286,7 +1287,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       .eq('id', landlordId);
     setEditLandlordSaving(false);
     if (error) {
-      setEditLandlordError(error.message);
+      setEditLandlordError(supabaseErrorMessage(error, 'Could not save your profile. Please try again.'));
       return;
     }
     setLandlordName(editLandlordName.trim());
@@ -1309,7 +1310,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       .single();
     if (propError || !propertyData) {
       setAddPropertySaving(false);
-      setAddPropertyError(propError?.message ?? 'Failed to create property');
+      setAddPropertyError(supabaseErrorMessage(propError, 'Failed to create property. Please try again.'));
       return;
     }
 
@@ -1325,7 +1326,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     const { error: roomsError } = await supabase.from('rooms').insert(roomsToInsert);
     setAddPropertySaving(false);
     if (roomsError) {
-      setAddPropertyError(`Property saved, but adding rooms failed: ${roomsError.message}`);
+      setAddPropertyError(`Property saved, but adding rooms failed: ${supabaseErrorMessage(roomsError, 'please try adding them again')}`);
       return;
     }
 
@@ -1388,7 +1389,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       .eq('id', selectedPropertyId);
     setEditPropertySaving(false);
     if (error) {
-      setEditPropertyError(error.message);
+      setEditPropertyError(supabaseErrorMessage(error, 'Could not save property. Please try again.'));
       return;
     }
     await fetchLandlordData();
@@ -1430,7 +1431,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       .eq('id', room.id);
     if (error) {
       setSavingRoomId(null);
-      setEditPropertyError(error.message);
+      setEditPropertyError(supabaseErrorMessage(error, 'Could not save room. Please try again.'));
       return;
     }
     if (!room.is_occupied) {
@@ -1454,14 +1455,14 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       .from('tenants')
       .update({ room_id: request.room_id, room_assigned_at: new Date().toISOString() })
       .eq('id', request.tenant_id);
-    if (tenantError) return tenantError.message;
+    if (tenantError) return supabaseErrorMessage(tenantError, 'Could not approve this request. Please try again.');
     const { error: roomError } = await supabase
       .from('rooms')
       .update({ is_occupied: true })
       .eq('id', request.room_id);
-    if (roomError) return roomError.message;
+    if (roomError) return supabaseErrorMessage(roomError, 'Could not approve this request. Please try again.');
     const { error: reqError } = await supabase.from('room_requests').update({ status: 'approved' }).eq('id', request.id);
-    if (reqError) return reqError.message;
+    if (reqError) return supabaseErrorMessage(reqError, 'Could not approve this request. Please try again.');
     // A tenant can only hold one room — their other pending requests no longer apply.
     await supabase
       .from('room_requests')
@@ -1552,7 +1553,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     });
     setWithdrawSubmitting(false);
     if (error) {
-      setWithdrawError(error.message);
+      setWithdrawError(supabaseErrorMessage(error, 'Could not submit withdrawal request. Please try again.'));
       return;
     }
     setWithdrawAmount('');
@@ -1583,7 +1584,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     });
     setLogPaymentSaving(false);
     if (error) {
-      setEditPropertyError(error.message);
+      setEditPropertyError(supabaseErrorMessage(error, 'Could not log payment. Please try again.'));
       return;
     }
     setLogPaymentRoomId(null);
@@ -1625,7 +1626,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     });
     setPaymentSubmitting(false);
     if (error || !data) {
-      setPaymentError(error?.message ?? 'Could not start payment.');
+      setPaymentError(await edgeFunctionErrorMessage(error, 'Could not start payment.'));
       return;
     }
     if (data.status === 'otp_required') {
@@ -1661,7 +1662,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     });
     setPaymentSubmitting(false);
     if (error || !data) {
-      setPaymentError(error?.message ?? 'Could not confirm payment.');
+      setPaymentError(await edgeFunctionErrorMessage(error, 'Could not confirm payment.'));
       return;
     }
     if (data.status === 'failed') {
@@ -1679,7 +1680,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     setSavingRoomId(null);
     setConfirmDeleteRoomId(null);
     if (error) {
-      setEditPropertyError(error.message);
+      setEditPropertyError(supabaseErrorMessage(error, 'Could not remove room. Please try again.'));
       return;
     }
     await refreshEditRooms();
@@ -1697,14 +1698,14 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     const { error: tenantError } = await supabase.from('tenants').update({ room_id: null }).eq('id', occupant.id);
     if (tenantError) {
       setSavingRoomId(null);
-      setEditPropertyError(tenantError.message);
+      setEditPropertyError(supabaseErrorMessage(tenantError, 'Could not vacate room. Please try again.'));
       return;
     }
     const { error: roomError } = await supabase.from('rooms').update({ is_occupied: false }).eq('id', room.id);
     setSavingRoomId(null);
     setConfirmVacateRoomId(null);
     if (roomError) {
-      setEditPropertyError(roomError.message);
+      setEditPropertyError(supabaseErrorMessage(roomError, 'Could not vacate room. Please try again.'));
       return;
     }
     await refreshEditRooms();
@@ -1723,7 +1724,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     });
     setAddingRoom(false);
     if (error) {
-      setEditPropertyError(error.message);
+      setEditPropertyError(supabaseErrorMessage(error, 'Could not add room. Please try again.'));
       return;
     }
     setNewRoomNumber('');
@@ -1745,7 +1746,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     });
     setRequestSubmitting(false);
     if (error) {
-      setRequestError(error.message);
+      setRequestError(supabaseErrorMessage(error, 'Could not send request. Please try again.'));
       setRequestErrorRoomId(roomId);
       return;
     }

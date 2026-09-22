@@ -29,20 +29,55 @@ CasaRentPay is a mobile app for rent collection and property management in Ghana
 3. Create a `.env` file in the project root and add your keys:
    ```env
    EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY=
-   CLERK_SECRET_KEY=
    EXPO_PUBLIC_SUPABASE_URL=
    EXPO_PUBLIC_SUPABASE_ANON_KEY=
+   EXPO_PUBLIC_PAYSTACK_PUBLIC_KEY=
    ```
+   These are the client-side keys the Expo app itself reads (`EXPO_PUBLIC_`
+   values are compiled into the app bundle - never put a real secret behind
+   that prefix). `CLERK_SECRET_KEY` and `PAYSTACK_SECRET_KEY` also live in
+   `.env` today but aren't currently read by any app code - the live
+   `PAYSTACK_SECRET_KEY` the app actually uses is a separate, server-side
+   Supabase Edge Function secret (see below), not this file.
 4. Start the app
    ```bash
    npx expo start
    ```
 5. Open the app with Expo Go on your phone or run on Android/iOS emulator.
 
+## Backend (Supabase) secrets
+The Edge Functions in `supabase/functions/` run server-side and read their
+own secrets from Supabase's secret store, set via the Supabase CLI - not
+from this repo's `.env`:
+```bash
+supabase secrets set PAYSTACK_SECRET_KEY=sk_live_...
+supabase secrets set ARKESEL_API_KEY=...
+supabase secrets set ARKESEL_SENDER_ID=...
+supabase secrets set CRON_SECRET=...
+```
+`supabase secrets list` shows what's currently set (names only, not values).
+Schema changes go through `supabase/migrations/` (`supabase db push
+--linked`) - never edit the schema by hand in the Table Editor; see
+`docs/engineering-standards.md` for why.
+
+## Testing, linting, formatting
+```bash
+npm test           # runs rentBalance.test.ts - the rent/partial-payment balance math
+npm run lint        # ESLint (eslint-config-expo)
+npm run format:check  # Prettier, check only
+npm run format       # Prettier, writes changes
+npx tsc --noEmit     # TypeScript, no build output
+```
+
 ## Project Notes
 - Main app logic lives in `App.tsx`
 - Supabase setup is in `supabase.ts`
 - Notification scheduling is in `notifications.ts`
+- Password policy (`passwordPolicy.ts`), Clerk error messages
+  (`clerkErrors.ts`), and Supabase error messages (`supabaseErrors.ts`) are
+  each a single source of truth, imported by `App.tsx` rather than
+  duplicated inline
+- Engineering standards and the latest audit against them live in `docs/`
 - This project is designed for local Expo development and mobile testing
 
 ## Important

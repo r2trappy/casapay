@@ -1881,12 +1881,12 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         <Text style={s.subtitle}>How will you be using the app?</Text>
         <TouchableOpacity style={s.cardLandlord} onPress={() => { setRole('landlord'); if (!isSignedIn) setScreen('loginChoice'); }}>
           <Feather name="home" size={34} color={COLORS.emerald} style={s.cardIcon} />
-          <Text style={s.cardTitle}>I'm a Landlord</Text>
+          <Text style={s.cardTitle}>I’m a Landlord</Text>
           <Text style={s.cardDesc}>Manage properties and collect rent</Text>
         </TouchableOpacity>
         <TouchableOpacity style={s.cardTenant} onPress={() => { setRole('tenant'); if (!isSignedIn) setScreen('loginChoice'); }}>
           <Feather name="key" size={34} color={COLORS.violet} style={s.cardIcon} />
-          <Text style={s.cardTitle}>I'm a Tenant</Text>
+          <Text style={s.cardTitle}>I’m a Tenant</Text>
           <Text style={s.cardDesc}>Find rooms and pay rent easily</Text>
         </TouchableOpacity>
       </View>
@@ -1901,11 +1901,11 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
           <Feather name="chevron-left" size={18} color={COLORS.text} />
         </TouchableOpacity>
         <Text style={s.heading}>Choose how to continue</Text>
-        <Text style={s.subtitle}>Phone and email both work — pick whichever's easiest.</Text>
+        <Text style={s.subtitle}>Phone and email both work — pick whichever’s easiest.</Text>
         <TouchableOpacity style={s.cardLandlord} onPress={() => { setAuthError(''); setEmailError(''); setScreen('signUp'); }}>
           <Feather name="smartphone" size={30} color={COLORS.emerald} style={s.cardIcon} />
           <Text style={s.cardTitle}>Continue with Phone</Text>
-          <Text style={s.cardDesc}>We'll text you a one-time code</Text>
+          <Text style={s.cardDesc}>We’ll text you a one-time code</Text>
         </TouchableOpacity>
         <TouchableOpacity style={s.cardTenant} onPress={() => { setAuthError(''); setEmailError(''); setEmailAlreadyRegistered(false); setScreen('emailSignIn'); }}>
           <Feather name="mail" size={30} color={COLORS.violet} style={s.cardIcon} />
@@ -1980,7 +1980,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         >
           <Text style={s.buttonText}>{authSubmitting ? 'Verifying…' : 'Verify & Continue →'}</Text>
         </TouchableOpacity>
-        <TouchableOpacity onPress={handleContinuePhone}><Text style={s.resend}>Didn't receive it? Resend code</Text></TouchableOpacity>
+        <TouchableOpacity onPress={handleContinuePhone}><Text style={s.resend}>Didn’t receive it? Resend code</Text></TouchableOpacity>
       </KeyboardAvoidingView>
     );
   }
@@ -2063,7 +2063,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
           <Text style={s.buttonText}>{authSubmitting ? 'Signing in…' : 'Sign In →'}</Text>
         </TouchableOpacity>
         <TouchableOpacity onPress={() => { setEmailError(''); setEmailAlreadyRegistered(false); setScreen('emailSignUp'); }}>
-          <Text style={s.resend}>Don't have an account? Sign up</Text>
+          <Text style={s.resend}>Don’t have an account? Sign up</Text>
         </TouchableOpacity>
       </KeyboardAvoidingView>
     );
@@ -2103,7 +2103,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         >
           <Text style={s.buttonText}>{authSubmitting ? 'Verifying…' : 'Verify & Continue →'}</Text>
         </TouchableOpacity>
-        <TouchableOpacity onPress={handleEmailSignUp}><Text style={s.resend}>Didn't receive it? Resend code</Text></TouchableOpacity>
+        <TouchableOpacity onPress={handleEmailSignUp}><Text style={s.resend}>Didn’t receive it? Resend code</Text></TouchableOpacity>
       </KeyboardAvoidingView>
     );
   }
@@ -2113,7 +2113,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <ScrollView style={{ flex: 1, width: '100%' }} contentContainerStyle={{ alignItems: 'center', paddingTop: 60, paddingBottom: 24 }}>
           <Text style={s.heading}>Complete Your Profile</Text>
-          <Text style={s.subtitle}>Landlords use this to confirm who's renting before approving a request</Text>
+          <Text style={s.subtitle}>Landlords use this to confirm who’s renting before approving a request</Text>
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>First Name</Text>
             <TextInput style={s.input} placeholder="e.g. Ama" placeholderTextColor={COLORS.textMuted} value={newTenantFirstName} onChangeText={setNewTenantFirstName} autoCorrect={false} />
@@ -2443,7 +2443,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
               <View style={{ backgroundColor: COLORS.surface, borderWidth: 1, borderColor: 'rgba(52,211,153,0.35)', borderRadius: 22, padding: 20, marginBottom: 20 }}>
                 <Text style={s.paymentLabel}>Available Balance</Text>
                 <Text style={s.paymentAmount}>GH₵ {availableBalance.toLocaleString()}</Text>
-                <Text style={s.paymentRoom}>After CasaRentPay's {Math.round(PLATFORM_FEE_PERCENT * 100)}% platform fee on mobile money payments collected</Text>
+                <Text style={s.paymentRoom}>After CasaRentPay’s {Math.round(PLATFORM_FEE_PERCENT * 100)}% platform fee on mobile money payments collected</Text>
               </View>
 
               <View style={s.inputContainer}>
@@ -2805,7 +2805,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
 
               {confirmDeleteRoomId === room.id ? (
                 <View>
-                  <Text style={s.confirmDeleteText}>Remove Room {room.room_number}? This can't be undone.</Text>
+                  <Text style={s.confirmDeleteText}>Remove Room {room.room_number}? This can’t be undone.</Text>
                   <View style={s.roomEditActions}>
                     <TouchableOpacity style={s.roomEditSaveBtn} onPress={() => setConfirmDeleteRoomId(null)}>
                       <Text style={s.roomEditSaveBtnText}>Cancel</Text>
@@ -2817,7 +2817,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
                 </View>
               ) : confirmVacateRoomId === room.id ? (
                 <View>
-                  <Text style={s.confirmDeleteText}>End tenancy for {occupant ? (formatFullName(occupant.first_name, occupant.last_name) || 'this tenant') : 'this tenant'}? They'll be free to request a new room.</Text>
+                  <Text style={s.confirmDeleteText}>End tenancy for {occupant ? (formatFullName(occupant.first_name, occupant.last_name) || 'this tenant') : 'this tenant'}? They’ll be free to request a new room.</Text>
                   <View style={s.roomEditActions}>
                     <TouchableOpacity style={s.roomEditSaveBtn} onPress={() => setConfirmVacateRoomId(null)}>
                       <Text style={s.roomEditSaveBtnText}>Cancel</Text>
@@ -3307,7 +3307,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
             <View style={[s.iconRow, { justifyContent: 'center', paddingHorizontal: 24, marginBottom: 32 }]}>
               <Feather name="lock" size={12} color={COLORS.textMuted} />
               <Text style={[s.paymentNote, { marginBottom: 0, paddingHorizontal: 0 }]}>
-                Secured by Paystack. You'll receive a prompt on your phone to approve the payment.
+                Secured by Paystack. You’ll receive a prompt on your phone to approve the payment.
               </Text>
             </View>
           </>

@@ -1480,6 +1480,17 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   const handleSaveRoom = async (room: Room) => {
     setSavingRoomId(room.id);
     setEditPropertyError('');
+    // Saving a room as available while a tenant is still assigned to it is
+    // a vacate - done first, atomically, so a failure can't leave the
+    // tenant pointing at a room marked free (or vice versa).
+    if (!room.is_occupied && roomTenants.some(t => t.room_id === room.id)) {
+      const { error: vacateError } = await supabase.rpc('vacate_room', { p_room_id: room.id });
+      if (vacateError) {
+        setSavingRoomId(null);
+        setEditPropertyError(supabaseErrorMessage(vacateError, 'Could not save room. Please try again.'));
+        return;
+      }
+    }
     const { error } = await supabase
       .from('rooms')
       .update({
@@ -1493,14 +1504,6 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       setSavingRoomId(null);
       setEditPropertyError(supabaseErrorMessage(error, 'Could not save room. Please try again.'));
       return;
-    }
-    if (!room.is_occupied) {
-      // Vacating a room clears the tenant's assignment too, so their Rent
-      // Due card doesn't keep pointing at a room they no longer have.
-      const occupant = roomTenants.find(t => t.room_id === room.id);
-      if (occupant) {
-        await supabase.from('tenants').update({ room_id: null }).eq('id', occupant.id);
-      }
     }
     setSavingRoomId(null);
     await refreshEditRooms();
@@ -1743,17 +1746,13 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     }
     setSavingRoomId(room.id);
     setEditPropertyError('');
-    const { error: tenantError } = await supabase.from('tenants').update({ room_id: null }).eq('id', occupant.id);
-    if (tenantError) {
-      setSavingRoomId(null);
-      setEditPropertyError(supabaseErrorMessage(tenantError, 'Could not vacate room. Please try again.'));
-      return;
-    }
-    const { error: roomError } = await supabase.from('rooms').update({ is_occupied: false }).eq('id', room.id);
+    // One transaction server-side (vacate_room migration): unassigns the
+    // tenant and frees the room together, or neither.
+    const { error } = await supabase.rpc('vacate_room', { p_room_id: room.id });
     setSavingRoomId(null);
     setConfirmVacateRoomId(null);
-    if (roomError) {
-      setEditPropertyError(supabaseErrorMessage(roomError, 'Could not vacate room. Please try again.'));
+    if (error) {
+      setEditPropertyError(supabaseErrorMessage(error, 'Could not vacate room. Please try again.'));
       return;
     }
     await refreshEditRooms();

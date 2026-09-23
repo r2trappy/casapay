@@ -19,6 +19,7 @@ import { supabase, setSupabaseTokenGetter } from './supabase';
 import { clerkErrorMessage } from './clerkErrors';
 import { supabaseErrorMessage, edgeFunctionErrorMessage } from './supabaseErrors';
 import { evaluatePassword, PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_BREACH_NOTE, STRENGTH_LABELS } from './passwordPolicy';
+import { LEGAL_DOCS, type LegalDocKind } from './legal';
 import { computeTotalOwed, computeOverdueMonths, paidMonthsAtOrAboveRent, getMonthsBack, getCurrentMonthStart, formatMonthLabel, HISTORY_MONTHS_LOOKBACK, type OwedBreakdown } from './rentBalance';
 
 const CLERK_PUBLISHABLE_KEY = process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY!;
@@ -167,7 +168,7 @@ function Avatar({ label, colors, photoUrl }: { label: string; colors: [string, s
   );
 }
 
-type Screen = 'splash' | 'onboarding' | 'roleSelect' | 'loginChoice' | 'signUp' | 'otp' | 'emailSignUp' | 'emailSignIn' | 'emailVerify' | 'completeProfile' | 'editProfile' | 'landlordDashboard' | 'editLandlordProfile' | 'requests' | 'withdraw' | 'tenantDashboard' | 'browseRooms' | 'browsePropertyRooms' | 'payment' | 'addProperty' | 'propertyDetail' | 'kycUpload';
+type Screen = 'splash' | 'onboarding' | 'roleSelect' | 'loginChoice' | 'signUp' | 'otp' | 'emailSignUp' | 'emailSignIn' | 'emailVerify' | 'completeProfile' | 'editProfile' | 'landlordDashboard' | 'editLandlordProfile' | 'requests' | 'withdraw' | 'tenantDashboard' | 'browseRooms' | 'browsePropertyRooms' | 'payment' | 'addProperty' | 'propertyDetail' | 'kycUpload' | 'legal';
 type Role = 'landlord' | 'tenant' | null;
 
 const UNIT_TYPES = ['Single Room', 'Self-Contained', 'Studio', 'One Bedroom', 'Two Bedroom', 'Three Bedroom', 'Shop', 'Office'] as const;
@@ -388,6 +389,23 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
 
 
   const [screen, setScreen] = useState<Screen>('splash');
+  // The legal screen is reachable from more than one sign-up screen, so it
+  // remembers where to go back to instead of hardcoding a parent.
+  const [legalDoc, setLegalDoc] = useState<LegalDocKind>('privacy');
+  const [legalReturnScreen, setLegalReturnScreen] = useState<Screen>('signUp');
+  const openLegal = (kind: LegalDocKind) => {
+    setLegalDoc(kind);
+    setLegalReturnScreen(screen);
+    setScreen('legal');
+  };
+  const termsNotice = (
+    <Text style={s.terms}>
+      By continuing you agree to our{' '}
+      <Text style={s.termsLink} onPress={() => openLegal('terms')}>Terms of Service</Text>
+      {' '}and{' '}
+      <Text style={s.termsLink} onPress={() => openLegal('privacy')}>Privacy Policy</Text>
+    </Text>
+  );
   const [role, setRole] = useState<Role>(null);
   const [phone, setPhone] = useState('');
   const [otp, setOtp] = useState(['', '', '', '', '', '']);
@@ -1941,7 +1959,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         >
           <Text style={s.buttonText}>{authSubmitting ? 'Sending…' : 'Send OTP Code →'}</Text>
         </TouchableOpacity>
-        <Text style={s.terms}>By continuing you agree to our Terms of Service and Privacy Policy</Text>
+        {termsNotice}
       </KeyboardAvoidingView>
     );
   }
@@ -2026,7 +2044,30 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         <TouchableOpacity onPress={() => { setEmailError(''); setEmailAlreadyRegistered(false); setScreen('emailSignIn'); }}>
           <Text style={s.resend}>Already have an account? Sign in</Text>
         </TouchableOpacity>
+        {termsNotice}
       </KeyboardAvoidingView>
+    );
+  }
+
+  // ==================== LEGAL (PRIVACY POLICY / TERMS) ====================
+  if (screen === 'legal') {
+    const doc = LEGAL_DOCS[legalDoc];
+    return (
+      <View style={s.container}>
+        <TouchableOpacity style={s.back} onPress={() => setScreen(legalReturnScreen)}>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
+        </TouchableOpacity>
+        <ScrollView style={{ flex: 1, width: '100%' }} contentContainerStyle={{ paddingTop: 60, paddingBottom: 24 }}>
+          <Text style={s.heading}>{doc.title}</Text>
+          <Text style={[s.terms, { marginBottom: 24 }]}>Last updated: {doc.lastUpdated}</Text>
+          {doc.sections.map(section => (
+            <View key={section.heading} style={{ marginBottom: 20 }}>
+              <Text style={s.legalHeading}>{section.heading}</Text>
+              <Text style={s.legalBody}>{section.body}</Text>
+            </View>
+          ))}
+        </ScrollView>
+      </View>
     );
   }
 
@@ -3399,6 +3440,9 @@ const s = StyleSheet.create({
   otpRow: { flexDirection: 'row', justifyContent: 'space-between', width: '100%', marginBottom: 32 },
   otpBox: { width: 48, height: 56, backgroundColor: COLORS.surface, borderRadius: 14, borderWidth: 2, borderColor: COLORS.border, color: COLORS.text, fontSize: 24, fontFamily: FONT_DISPLAY_BOLD },
   otpBoxFilled: { borderColor: COLORS.emerald },
+  termsLink: { color: COLORS.violet, fontFamily: FONT_BODY },
+  legalHeading: { fontSize: 17, fontFamily: FONT_DISPLAY, color: COLORS.text, marginBottom: 6 },
+  legalBody: { fontSize: 14, fontFamily: FONT_BODY_REGULAR, color: COLORS.textSecondary, lineHeight: 21 },
   resend: { color: COLORS.violet, fontSize: 14, fontFamily: FONT_BODY, marginTop: 8 },
   dashHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 24, paddingTop: 60 },
   dashGreeting: { color: COLORS.textMuted, fontSize: 13, fontFamily: FONT_BODY },

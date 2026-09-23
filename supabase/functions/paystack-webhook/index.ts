@@ -51,8 +51,11 @@ Deno.serve(async (req) => {
   try {
     verified = await verifyTransaction(reference);
   } catch (e) {
+    // verifyTransaction already retried with backoff. Paystack only
+    // re-delivers a webhook on a non-200 response, so returning 200 here
+    // would leave this payment stuck 'pending' even though the tenant paid.
     console.error('Paystack verify failed', e);
-    return json({ ok: true }); // Paystack will retry the callback; we'll re-check then
+    return json({ error: 'Could not verify transaction' }, 503);
   }
 
   if (verified.data?.status === 'success') {

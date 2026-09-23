@@ -3,7 +3,8 @@
 // satisfied by that key itself, since it's a signed Supabase JWT) — the
 // Paystack secret key stays server-side and is never exposed to the app.
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { chargeMobileMoney, submitOtp, toLocalMsisdn, placeholderEmail, PaystackChargeResponse } from '../_shared/paystack.ts';
+import { chargeMobileMoney, submitOtp, verifyTransaction, toLocalMsisdn, placeholderEmail, PaystackChargeResponse } from '../_shared/paystack.ts';
+import { OutcomeUnknownError } from '../_shared/http.ts';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -103,6 +104,7 @@ Deno.serve(async (req) => {
   // resubmitting an OTP for a payment already started; otherwise start a new one.
   let activePaymentId: string;
   let existingReference: string | null = null;
+  let reference: string;
 
   if (paymentId) {
     const { data: existing, error } = await supabase
@@ -119,6 +121,7 @@ Deno.serve(async (req) => {
     }
     activePaymentId = String(existing.id);
     existingReference = existing.provider_transaction_id;
+    reference = existing.provider_transaction_id;
   } else {
     // Re-derive the real remaining balance for this room's current month
     // server-side rather than trusting the client's claimed amount - the
@@ -148,6 +151,10 @@ Deno.serve(async (req) => {
         paid_for_month: getCurrentMonthStart(),
         paid_at: null,
         external_ref: externalRef,
+        // Stored up front (and sent to Paystack as the charge reference) so
+        // the webhook can match this row even if the charge response itself
+        // is lost to a timeout.
+        provider_transaction_id: externalRef,
         note: `MoMo ${provider} ${toLocalMsisdn(momoNumber)}`,
       })
       .select('id')
@@ -156,6 +163,7 @@ Deno.serve(async (req) => {
       return json({ error: error?.message ?? 'Could not create payment record.' }, 500);
     }
     activePaymentId = String(created.id);
+    reference = externalRef;
   }
 
   try {
@@ -164,14 +172,12 @@ Deno.serve(async (req) => {
       resp = await submitOtp({ otp: otpcode, reference: existingReference });
     } else {
       resp = await chargeMobileMoney({
+        reference,
         email: placeholderEmail(momoNumber),
         amount,
         phone: momoNumber,
         provider,
       });
-      if (resp.data?.reference) {
-        await supabase.from('payments').update({ provider_transaction_id: resp.data.reference }).eq('id', activePaymentId);
-      }
     }
 
     const mapped = mapChargeResponse(resp);
@@ -180,6 +186,24 @@ Deno.serve(async (req) => {
     }
     return json({ status: mapped.status, paymentId: activePaymentId, message: mapped.message });
   } catch (e) {
+    if (e instanceof OutcomeUnknownError) {
+      // The charge may have reached Paystack even though we got no answer -
+      // marking it failed could hide a real payment. Ask Paystack directly;
+      // only a definite "no such transaction" is safe to mark failed.
+      let known = true;
+      try {
+        known = (await verifyTransaction(reference)).status;
+      } catch {
+        // Paystack still unreachable - leave the row pending for the webhook.
+      }
+      if (known) {
+        return json({
+          status: 'pending',
+          paymentId: activePaymentId,
+          message: 'We could not confirm your payment yet. If you receive a prompt on your phone, approve it and your payment will update automatically.',
+        });
+      }
+    }
     await supabase.from('payments').update({ status: 'failed' }).eq('id', activePaymentId);
     return json({ status: 'failed', paymentId: activePaymentId, message: (e as Error).message }, 502);
   }

@@ -93,9 +93,16 @@ Deno.serve(async (req) => {
 
   // Arkesel's send call takes one shared message per call, not a
   // per-recipient personalized array — each tenant's (differently worded)
-  // reminder is its own request.
-  const results = await Promise.all(
+  // reminder is its own request. allSettled so one tenant's failed or
+  // timed-out send doesn't discard the results of everyone else's.
+  const results = await Promise.allSettled(
     reminders.map(r => sendSms([toArkeselMsisdn(r.phone)], r.message))
   );
-  return json({ sent: reminders.length, arkesel: results });
+  const failed = results.filter(r => r.status === 'rejected');
+  failed.forEach(r => console.error('Arkesel send failed', (r as PromiseRejectedResult).reason));
+  return json({
+    sent: results.length - failed.length,
+    failed: failed.length,
+    arkesel: results.map(r => (r.status === 'fulfilled' ? r.value : { error: String(r.reason) })),
+  });
 });

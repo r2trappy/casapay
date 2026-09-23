@@ -54,6 +54,7 @@ supabase secrets set PAYSTACK_SECRET_KEY=sk_live_...
 supabase secrets set ARKESEL_API_KEY=...
 supabase secrets set ARKESEL_SENDER_ID=...
 supabase secrets set CRON_SECRET=...
+supabase secrets set CLERK_SECRET_KEY=sk_...   # delete-account; must match the live Clerk instance
 ```
 `supabase secrets list` shows what's currently set (names only, not values).
 Schema changes go through `supabase/migrations/` (`supabase db push
@@ -68,6 +69,17 @@ npm run format:check  # Prettier, check only
 npm run format       # Prettier, writes changes
 npx tsc --noEmit     # TypeScript, no build output
 ```
+
+## Privacy Policy and Terms (public pages)
+`legal.ts` is the single source for both the in-app legal screen and the
+public web pages the app stores require:
+```bash
+npm run build:legal                  # -> legal-site/ (fails while [PLACEHOLDERS] remain)
+npm run build:legal -- --allow-draft # preview build, marked as draft
+```
+Deploy `legal-site/` to any static host and put the `privacy.html` URL in
+App Store Connect and the Play Console. After editing `legal.ts`, rebuild
+and redeploy so the site matches the app.
 
 ## Project Notes
 - Main app logic lives in `App.tsx`

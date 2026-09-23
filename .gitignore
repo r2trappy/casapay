@@ -43,3 +43,6 @@ yarn-error.*
 
 # Supabase CLI local state
 supabase/.temp/
+
+# Generated from legal.ts by `npm run build:legal`
+legal-site/

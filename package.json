@@ -11,7 +11,8 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "node rentBalance.test.ts"
+    "test": "node rentBalance.test.ts",
+    "build:legal": "node scripts/build-legal-pages.ts"
   },
   "dependencies": {
     "@clerk/expo": "^4.3.0",

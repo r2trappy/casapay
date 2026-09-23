@@ -74,7 +74,7 @@ const PRIVACY_POLICY: LegalDoc = {
     },
     {
       heading: 'How long we keep it',
-      body: 'We keep your account data for as long as your account is active. Payment and withdrawal records are kept for [N] years after the transaction to meet financial record-keeping obligations. Ghana Card photos are kept for [PERIOD] after verification. When you close your account we delete or anonymise the rest of your data within [N] days, except where the law requires us to keep it. [BUSINESS TO SET THESE PERIODS.]',
+      body: 'We keep your account data for as long as your account is active. Payment and withdrawal records are kept for [N] years after the transaction to meet financial record-keeping obligations. Ghana Card photos are kept for [PERIOD] after verification. When you delete your account in the app, we immediately remove your name, contact details, date of birth, occupation, photos, Ghana Card photo, and room requests, and hide any property listings. Your rent payment and withdrawal records are kept without your name or contact details, because the law requires us to keep financial records. Withdrawal records keep the mobile money number the money was sent to. [BUSINESS TO SET THESE PERIODS.]',
     },
     {
       heading: 'Your rights',
@@ -138,7 +138,7 @@ const TERMS_OF_SERVICE: LegalDoc = {
     },
     {
       heading: 'Ending your account',
-      body: 'You can stop using CasaRentPay at any time and ask us to close your account by contacting [SUPPORT CONTACT EMAIL]. We may suspend or close your account if you break these terms. Records we must keep by law, such as payment history, are retained as described in the Privacy Policy.',
+      body: 'You can delete your account at any time from Edit Profile in the app. Landlords first need to move out any tenants and withdraw any remaining balance. We may suspend or close your account if you break these terms. Records we must keep by law, such as payment history, are retained as described in the Privacy Policy.',
     },
     {
       heading: 'Changes and governing law',

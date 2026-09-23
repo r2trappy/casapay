@@ -7,7 +7,7 @@ import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import { decode as decodeBase64 } from 'base64-arraybuffer';
 import { WebView } from 'react-native-webview';
 import { ClerkProvider, useAuth, useUser, useSession } from '@clerk/expo';
-import { registerForPushNotifications, scheduleRentReminders } from './notifications';
+import { registerForPushNotifications, scheduleRentReminders, cancelRentReminders } from './notifications';
 import { useSignIn, useSignUp } from '@clerk/expo/legacy';
 // Stores Clerk authentication tokens securely on the device
 import { tokenCache } from '@clerk/expo/token-cache';
@@ -518,6 +518,9 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   const [editRooms, setEditRooms] = useState<Room[]>([]);
   const [savingRoomId, setSavingRoomId] = useState<string | number | null>(null);
   const [confirmDeleteRoomId, setConfirmDeleteRoomId] = useState<string | number | null>(null);
+  const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteAccountError, setDeleteAccountError] = useState('');
   const [confirmVacateRoomId, setConfirmVacateRoomId] = useState<string | number | null>(null);
   const [newRoomNumber, setNewRoomNumber] = useState('');
   const [newRoomRent, setNewRoomRent] = useState('');
@@ -921,6 +924,8 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       setNewTenantDobDay('');
     }
     setNewTenantOccupation(data?.occupation ?? '');
+    setConfirmDeleteAccount(false);
+    setDeleteAccountError('');
     setScreen('editProfile');
   };
 
@@ -952,7 +957,13 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   };
 
   const handleSignOut = async () => {
-    await signOut();
+    // After account deletion the Clerk user no longer exists, so signOut
+    // can fail - local state still has to be cleared either way.
+    try {
+      await signOut();
+    } catch (err) {
+      console.warn('signOut failed', err);
+    }
     setLandlordId(null);
     setLandlordName('');
     setLandlordPhotoUrl(null);
@@ -970,6 +981,23 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     setRole(null);
     setPhone('');
     setOtp(['', '', '', '', '', '']);
+  };
+
+  // Everything (database anonymisation, storage files, the Clerk user)
+  // happens in the delete-account Edge Function; see the account_deletion
+  // migration for what is kept and why.
+  const handleDeleteAccount = async () => {
+    setDeletingAccount(true);
+    setDeleteAccountError('');
+    const { error } = await supabase.functions.invoke('delete-account', { body: {} });
+    setDeletingAccount(false);
+    if (error) {
+      setDeleteAccountError(await edgeFunctionErrorMessage(error, 'Could not delete your account. Please try again.'));
+      return;
+    }
+    setConfirmDeleteAccount(false);
+    await cancelRentReminders().catch(() => {});
+    await handleSignOut();
   };
 
   const fetchLandlordData = async (): Promise<{ properties: Property[]; rooms: Room[]; payments: Payment[] }> => {
@@ -1313,6 +1341,8 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
       setEditLandlordFirstName(data?.first_name ?? '');
       setEditLandlordLastName(data?.last_name ?? '');
     }
+    setConfirmDeleteAccount(false);
+    setDeleteAccountError('');
     setScreen('editLandlordProfile');
   };
 
@@ -1835,6 +1865,31 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     }
   };
 
+  const deleteAccountSection = (
+    <View style={s.deleteAccountSection}>
+      {confirmDeleteAccount ? (
+        <View>
+          <Text style={s.confirmDeleteText}>
+            Permanently delete your account? Your profile, listings and ID photos are removed and you’ll be signed out. Rent payment records are kept without your personal details. This can’t be undone.
+          </Text>
+          {deleteAccountError ? <Text style={s.errorText}>{deleteAccountError}</Text> : null}
+          <View style={s.roomEditActions}>
+            <TouchableOpacity style={s.roomEditSaveBtn} onPress={() => { setConfirmDeleteAccount(false); setDeleteAccountError(''); }} disabled={deletingAccount}>
+              <Text style={s.roomEditSaveBtnText}>Cancel</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={s.roomEditDeleteBtn} onPress={handleDeleteAccount} disabled={deletingAccount}>
+              <Text style={s.roomEditDeleteBtnText}>{deletingAccount ? 'Deleting…' : 'Delete Account'}</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : (
+        <TouchableOpacity onPress={() => setConfirmDeleteAccount(true)}>
+          <Text style={s.deleteAccountLink}>Delete account</Text>
+        </TouchableOpacity>
+      )}
+    </View>
+  );
+
   // ==================== SPLASH SCREEN ====================
   // ==================== SPLASH SCREEN ====================
   if (screen === 'splash') {
@@ -2210,6 +2265,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
           >
             <Text style={s.buttonText}>{editProfileSaving ? 'Saving…' : 'Save Changes'}</Text>
           </TouchableOpacity>
+          {deleteAccountSection}
         </ScrollView>
       </KeyboardAvoidingView>
     );
@@ -2398,6 +2454,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
           >
             <Text style={s.buttonText}>{editLandlordSaving ? 'Saving…' : 'Save Changes'}</Text>
           </TouchableOpacity>
+          {deleteAccountSection}
         </ScrollView>
       </KeyboardAvoidingView>
     );
@@ -3472,6 +3529,8 @@ const s = StyleSheet.create({
   roomEditToggleText: { color: COLORS.emerald, fontSize: 12, fontFamily: FONT_DISPLAY },
   roomEditToggleTextTaken: { color: COLORS.red },
   roomEditActions: { flexDirection: 'row', gap: 8 },
+  deleteAccountSection: { width: '100%', marginTop: 32, paddingTop: 20, borderTopWidth: 1, borderTopColor: COLORS.border },
+  deleteAccountLink: { color: COLORS.red, fontSize: 14, fontFamily: FONT_BODY, textAlign: 'center' },
   confirmDeleteText: { color: COLORS.red, fontSize: 13, fontFamily: FONT_BODY, marginBottom: 8 },
   roomEditSaveBtn: { flex: 1, backgroundColor: COLORS.emerald, borderRadius: 10, paddingVertical: 8, alignItems: 'center', flexDirection: 'row', justifyContent: 'center', gap: 6 },
   roomEditSaveBtnText: { color: '#06251C', fontSize: 12.5, fontFamily: FONT_DISPLAY },

@@ -73,3 +73,8 @@ export async function scheduleRentReminders(rentAmount: number, dueDate: Date, t
     }
   }
 }
+
+// 3. Clears every scheduled rent reminder (used when the account is deleted)
+export async function cancelRentReminders() {
+  await Notifications.cancelAllScheduledNotificationsAsync();
+}

@@ -1511,24 +1511,11 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   // their own refresh strategy afterward.
   const approveRequestCore = async (request: RoomRequest): Promise<string | null> => {
     if (!request.tenant_id) return 'This request has no linked tenant profile and cannot be approved.';
-    const { error: tenantError } = await supabase
-      .from('tenants')
-      .update({ room_id: request.room_id, room_assigned_at: new Date().toISOString() })
-      .eq('id', request.tenant_id);
-    if (tenantError) return supabaseErrorMessage(tenantError, 'Could not approve this request. Please try again.');
-    const { error: roomError } = await supabase
-      .from('rooms')
-      .update({ is_occupied: true })
-      .eq('id', request.room_id);
-    if (roomError) return supabaseErrorMessage(roomError, 'Could not approve this request. Please try again.');
-    const { error: reqError } = await supabase.from('room_requests').update({ status: 'approved' }).eq('id', request.id);
-    if (reqError) return supabaseErrorMessage(reqError, 'Could not approve this request. Please try again.');
-    // A tenant can only hold one room — their other pending requests no longer apply.
-    await supabase
-      .from('room_requests')
-      .update({ status: 'declined' })
-      .eq('tenant_id', request.tenant_id)
-      .eq('status', 'pending');
+    // One transaction server-side (approve_room_request migration): assigns
+    // the tenant, marks the room occupied, approves this request and
+    // declines the tenant's other pending ones - all or nothing.
+    const { error } = await supabase.rpc('approve_room_request', { p_request_id: request.id });
+    if (error) return supabaseErrorMessage(error, 'Could not approve this request. Please try again.');
     return null;
   };
 

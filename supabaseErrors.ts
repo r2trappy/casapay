@@ -48,6 +48,8 @@ export function supabaseErrorMessage(error: any, fallback: string): string {
       return 'You don\'t have permission to do that.';
     case 'PGRST116': // .single()/.maybeSingle() found no matching row
       return 'That record could not be found.';
+    case 'CR001': // raised by our own Postgres functions with a message written for users
+      return error.message;
     default:
       return fallback;
   }

@@ -8,6 +8,7 @@ import { decode as decodeBase64 } from 'base64-arraybuffer';
 import { WebView } from 'react-native-webview';
 import { ClerkProvider, useAuth, useUser, useSession } from '@clerk/expo';
 import { registerForPushNotifications, scheduleRentReminders, cancelRentReminders } from './notifications';
+import { planRentReminders } from './rentReminders';
 import { useSignIn, useSignUp } from '@clerk/expo/legacy';
 // Stores Clerk authentication tokens securely on the device
 import { tokenCache } from '@clerk/expo/token-cache';
@@ -451,17 +452,29 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
   const [tenantOverdueMonths, setTenantOverdueMonths] = useState(0);
   const [tenantOwed, setTenantOwed] = useState<OwedBreakdown>({ total: 0, months: [] });
 
-  // Local push-notification reminder (Gilson) — separate channel from the
-  // Arkesel SMS reminders, doesn't need any API key. Still using a
-  // placeholder amount/due date until wired up to the tenant's actual room.
+  // Local on-phone rent reminders - a separate channel from the Arkesel SMS
+  // reminders, needing no API key. Re-planned from the tenant's real rent
+  // and what they've paid this month whenever either changes; a tenant
+  // with no room gets none (see rentReminders.ts).
+  const notificationsRequested = useRef(false);
   useEffect(() => {
-    if (screen === 'tenantDashboard') {
-      registerForPushNotifications();
-      const dueDate = new Date();
-      dueDate.setDate(dueDate.getDate() + 7);
-      scheduleRentReminders(800, dueDate, tenantName || 'Tenant');
-    }
-  }, [screen]);
+    if (screen !== 'tenantDashboard' || tenantRoomLoading) return;
+    (async () => {
+      if (!notificationsRequested.current) {
+        notificationsRequested.current = true;
+        await registerForPushNotifications();
+      }
+      const reminders = tenantRoomInfo
+        ? planRentReminders({
+            now: new Date(),
+            monthlyRent: tenantRoomInfo.rent_amount,
+            paidThisMonth: tenantPaidThisMonth,
+            tenantName: tenantName || 'there',
+          })
+        : [];
+      await scheduleRentReminders(reminders);
+    })().catch(err => console.warn('Could not schedule rent reminders', err));
+  }, [screen, tenantRoomLoading, tenantRoomInfo, tenantPaidThisMonth, tenantName]);
 
   const [newTenantFirstName, setNewTenantFirstName] = useState('');
   const [newTenantLastName, setNewTenantLastName] = useState('');

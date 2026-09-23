@@ -84,6 +84,29 @@ Deno.serve(async (req) => {
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
   );
 
+  // The service-role client above bypasses RLS, so tenantId/roomId from the
+  // body can't be trusted as-is - otherwise any signed-in user could start
+  // (or submit an OTP for) a payment recorded against another tenant or a
+  // room they don't live in. The caller's own tenant id is resolved from
+  // their Clerk token, and the room must be the one they're assigned to.
+  const userClient = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, {
+    global: { headers: { Authorization: req.headers.get('Authorization') ?? '' } },
+  });
+  const { data: callerTenantId, error: callerError } = await userClient.rpc('current_tenant_id');
+  if (callerError) return json({ error: 'Could not verify your account.' }, 500);
+  if (!callerTenantId || callerTenantId !== tenantId) {
+    return json({ error: 'You can only make payments for your own account.' }, 403);
+  }
+  const { data: callerTenant, error: callerTenantError } = await supabase
+    .from('tenants')
+    .select('room_id')
+    .eq('id', tenantId)
+    .maybeSingle();
+  if (callerTenantError) return json({ error: 'Could not verify your account.' }, 500);
+  if (callerTenant?.room_id !== roomId) {
+    return json({ error: 'You can only pay rent for the room you are assigned to.' }, 403);
+  }
+
   // Only new-payment attempts count against the limit - resubmitting an
   // OTP for an already-started payment isn't a new attempt at initiating
   // a charge, and blocking retries there would strand a tenant mid-flow.

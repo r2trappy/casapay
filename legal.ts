@@ -24,7 +24,7 @@ const PRIVACY_POLICY: LegalDoc = {
   sections: [
     {
       heading: 'Who we are',
-      body: 'CasaRentPay is operated by [LEGAL ENTITY NAME], [REGISTERED ADDRESS], Ghana ("we", "us"). We are the data controller for the personal data described here, registered with the Data Protection Commission of Ghana under registration number [DPC REGISTRATION NUMBER]. You can contact us about your data at [PRIVACY CONTACT EMAIL].',
+      body: 'CasaRentPay is operated by [LEGAL ENTITY NAME], [REGISTERED ADDRESS], Ghana ("we", "us"). We are the data controller for the personal data described here, registered with the Data Protection Commission of Ghana under registration number [DPC REGISTRATION NUMBER]. You can contact us about your data at info@casarentpay.com.',
     },
     {
       heading: 'What we collect',
@@ -84,7 +84,7 @@ const PRIVACY_POLICY: LegalDoc = {
         '• correct data that is wrong (you can also edit your profile in the app);\n' +
         '• delete your data, or stop using it, where we have no legal reason to keep it;\n' +
         '• withdraw any consent you gave, such as for notifications.\n\n' +
-        'To make a request, contact [PRIVACY CONTACT EMAIL]. We will respond within [N] days. If you are not satisfied with our response, you can complain to the Data Protection Commission of Ghana.',
+        'To make a request, contact info@casarentpay.com. We will respond within [N] days. If you are not satisfied with our response, you can complain to the Data Protection Commission of Ghana.',
     },
     {
       heading: 'Security',
@@ -146,7 +146,7 @@ const TERMS_OF_SERVICE: LegalDoc = {
     },
     {
       heading: 'Contact',
-      body: '[LEGAL ENTITY NAME], [REGISTERED ADDRESS]. Email: [SUPPORT CONTACT EMAIL].',
+      body: '[LEGAL ENTITY NAME], [REGISTERED ADDRESS]. Email: info@casarentpay.com.',
     },
   ],
 };

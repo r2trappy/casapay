@@ -379,8 +379,15 @@ function AppScreens() {
 
   // Camera capture only (never the photo library) - a picked-from-library
   // image would defeat the point of a liveness check. Re-encoding to a
-  // real JPEG mirrors pickAndUploadPhoto below and avoids the same HEIC
-  // issue; reading it back as base64 is what Dojah's API needs on the wire.
+  // real JPEG avoids the same HEIC-on-iOS issue pickAndUploadPhoto (below)
+  // handles. Getting the base64 straight from manipulateAsync's own
+  // `base64: true` option - rather than a follow-up
+  // `new File(uri).base64()`, as pickAndUploadPhoto does for its separate
+  // ArrayBuffer-upload need - matters here: expo-file-system's new File
+  // API has no web implementation at all (its .web.ts shim is a bare
+  // constructor with no methods), so `new File(...).base64()` throws
+  // "this.validatePath is not a function" on web. manipulateAsync has a
+  // real web implementation, so this works on every platform.
   const captureVerificationPhoto = async (cameraType: ImagePicker.CameraType): Promise<{ uri: string; base64: string } | null> => {
     const permission = await ImagePicker.requestCameraPermissionsAsync();
     if (!permission.granted) {
@@ -388,9 +395,9 @@ function AppScreens() {
     }
     const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.7, cameraType });
     if (result.canceled) return null;
-    const manipulated = await manipulateAsync(result.assets[0].uri, [], { compress: 0.7, format: SaveFormat.JPEG });
-    const base64 = await new File(manipulated.uri).base64();
-    return { uri: manipulated.uri, base64 };
+    const manipulated = await manipulateAsync(result.assets[0].uri, [], { compress: 0.7, format: SaveFormat.JPEG, base64: true });
+    if (!manipulated.base64) throw new Error('Could not process the photo. Please try again.');
+    return { uri: manipulated.uri, base64: manipulated.base64 };
   };
 
   const pickVerifyIdPhoto = async () => {

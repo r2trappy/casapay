@@ -804,7 +804,11 @@ function AppScreens() {
       if (await tryRelinkLandlord()) return;
       if (await tryRelinkTenant()) return;
       setScreen('roleSelect');
-    })();
+    })().catch(err => {
+      if (cancelled) return;
+      console.error(err);
+      setAuthError(supabaseErrorMessage(err, "We couldn't load your account. Please try again."));
+    });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authLoaded, isSignedIn, user?.id, role, onboardingSeen]);
@@ -2041,12 +2045,13 @@ function AppScreens() {
       <View style={s.container}>
         <Text style={s.heading}>Welcome to CasaRentPay</Text>
         <Text style={s.subtitle}>How will you be using the app?</Text>
-        <TouchableOpacity style={s.cardLandlord} onPress={() => { setRole('landlord'); if (!isSignedIn) setScreen('loginChoice'); }}>
+        {authError ? <Text style={s.errorText}>{authError}</Text> : null}
+        <TouchableOpacity style={s.cardLandlord} onPress={() => { setAuthError(''); setRole('landlord'); if (!isSignedIn) setScreen('loginChoice'); }}>
           <Feather name="home" size={34} color={COLORS.emerald} style={s.cardIcon} />
           <Text style={s.cardTitle}>I’m a Landlord</Text>
           <Text style={s.cardDesc}>Manage properties and collect rent</Text>
         </TouchableOpacity>
-        <TouchableOpacity style={s.cardTenant} onPress={() => { setRole('tenant'); if (!isSignedIn) setScreen('loginChoice'); }}>
+        <TouchableOpacity style={s.cardTenant} onPress={() => { setAuthError(''); setRole('tenant'); if (!isSignedIn) setScreen('loginChoice'); }}>
           <Feather name="key" size={34} color={COLORS.violet} style={s.cardIcon} />
           <Text style={s.cardTitle}>I’m a Tenant</Text>
           <Text style={s.cardDesc}>Find rooms and pay rent easily</Text>

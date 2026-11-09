@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { StyleSheet, Text, View, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Image, Alert } from 'react-native';
+import { StyleSheet, Text, View, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Image } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
 import { File } from 'expo-file-system';
@@ -24,6 +24,11 @@ import { LEGAL_DOCS, type LegalDocKind } from './legal';
 import { computeTotalOwed, computeOverdueMonths, paidMonthsAtOrAboveRent, getMonthsBack, getCurrentMonthStart, formatMonthLabel, HISTORY_MONTHS_LOOKBACK, type OwedBreakdown } from './rentBalance';
 
 const CLERK_PUBLISHABLE_KEY = process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY!;
+
+// Mirrors the same check in the dojah-verify Edge Function - checked here
+// too so a mistyped number is caught before a camera capture is even asked
+// for, not just before the (billed) API call.
+const GHANA_CARD_NUMBER_PATTERN = /^GHA-\d{9}-\d$/;
 
 const COLORS = {
   bg: '#0B1220',
@@ -169,7 +174,7 @@ function Avatar({ label, colors, photoUrl }: { label: string; colors: [string, s
   );
 }
 
-type Screen = 'splash' | 'onboarding' | 'roleSelect' | 'loginChoice' | 'signUp' | 'otp' | 'emailSignUp' | 'emailSignIn' | 'emailVerify' | 'completeProfile' | 'editProfile' | 'landlordDashboard' | 'editLandlordProfile' | 'requests' | 'withdraw' | 'tenantDashboard' | 'browseRooms' | 'browsePropertyRooms' | 'payment' | 'addProperty' | 'propertyDetail' | 'kycUpload' | 'legal';
+type Screen = 'splash' | 'onboarding' | 'roleSelect' | 'loginChoice' | 'signUp' | 'otp' | 'emailSignUp' | 'emailSignIn' | 'emailVerify' | 'completeProfile' | 'editProfile' | 'landlordDashboard' | 'editLandlordProfile' | 'requests' | 'withdraw' | 'tenantDashboard' | 'browseRooms' | 'browsePropertyRooms' | 'payment' | 'addProperty' | 'propertyDetail' | 'verifyIdentity' | 'legal';
 type Role = 'landlord' | 'tenant' | null;
 
 const UNIT_TYPES = ['Single Room', 'Self-Contained', 'Studio', 'One Bedroom', 'Two Bedroom', 'Three Bedroom', 'Shop', 'Office'] as const;
@@ -344,49 +349,100 @@ function AppScreens() {
     return () => setSupabaseTokenGetter(null);
   }, [session]);
 
-  const [kycImage, setKycImage] = useState<string | null>(null);
-  const [kycLoading, setKycLoading] = useState(false);
-  const [kycSuccess, setKycSuccess] = useState(false);
+  // Identity verification (Dojah): Ghana Card lookup + selfie liveness +
+  // face match, run server-side by the dojah-verify Edge Function. These
+  // mirror kyc_status on whichever profile (tenant or landlord) is
+  // currently verifying, so gated actions (paying rent, listing a room)
+  // can check them without a round trip.
+  const [tenantKycStatus, setTenantKycStatus] = useState<string | null>(null);
+  const [landlordKycStatus, setLandlordKycStatus] = useState<string | null>(null);
 
-  const pickImage = async () => {
-  const result = await ImagePicker.launchImageLibraryAsync({
-  mediaTypes: ImagePicker.MediaTypeOptions.Images,
-  allowsEditing: true,
-  quality: 0.8,
-  });
-if (!result.canceled && result.assets[0]) {
-setKycImage(result.assets[0].uri);
-}
-};
+  const [verifyRole, setVerifyRole] = useState<'tenant' | 'landlord' | null>(null);
+  const [verifyCardNumber, setVerifyCardNumber] = useState('');
+  const [verifyIdPhoto, setVerifyIdPhoto] = useState<{ uri: string; base64: string } | null>(null);
+  const [verifySelfie, setVerifySelfie] = useState<{ uri: string; base64: string } | null>(null);
+  const [verifyLoading, setVerifyLoading] = useState(false);
+  const [verifyError, setVerifyError] = useState('');
+  const [verifySuccess, setVerifySuccess] = useState(false);
 
-const submitKyc = async () => {
-if (!kycImage || !tenantProfileId) return;
-setKycLoading(true);
-try {
-const response = await fetch(kycImage);
-const blob = await response.blob();
-// Scoped under the tenant's own id so the storage RLS policy (which
-// only allows a tenant to write/read paths starting with their own id)
-// can actually restrict this to them - a flat filename gave every
-// upload the same access as every other, and no way to tell whose
-// document a given file even was.
-const filePath = `${tenantProfileId}/${Date.now()}.jpg`;
-const { error: uploadError } = await supabase.storage
-.from('kyc-documents')
-.upload(filePath, blob, { contentType: 'image/jpeg' });
-if (uploadError) throw uploadError;
-const { error: dbError } = await supabase
-.from('tenants')
-.update({ kyc_status: 'pending', kyc_submitted_at: new Date().toISOString(), kyc_document_path: filePath })
-.eq('id', tenantProfileId);
-if (dbError) throw dbError;
-setKycSuccess(true);
-} catch (err) {
-console.error('KYC upload failed:', err);
-Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your connection and try again.');
-} finally {
-  setKycLoading(false)}
-};
+  // Navigated to instead of the gated action (paying rent, listing a room)
+  // whenever the relevant profile isn't kyc_status 'approved' yet.
+  const startVerification = (role: 'tenant' | 'landlord') => {
+    setVerifyRole(role);
+    setVerifyCardNumber('');
+    setVerifyIdPhoto(null);
+    setVerifySelfie(null);
+    setVerifyError('');
+    setVerifySuccess(false);
+    setScreen('verifyIdentity');
+  };
+
+  // Camera capture only (never the photo library) - a picked-from-library
+  // image would defeat the point of a liveness check. Re-encoding to a
+  // real JPEG mirrors pickAndUploadPhoto below and avoids the same HEIC
+  // issue; reading it back as base64 is what Dojah's API needs on the wire.
+  const captureVerificationPhoto = async (cameraType: ImagePicker.CameraType): Promise<{ uri: string; base64: string } | null> => {
+    const permission = await ImagePicker.requestCameraPermissionsAsync();
+    if (!permission.granted) {
+      throw new Error('Camera permission is required to verify your identity.');
+    }
+    const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.7, cameraType });
+    if (result.canceled) return null;
+    const manipulated = await manipulateAsync(result.assets[0].uri, [], { compress: 0.7, format: SaveFormat.JPEG });
+    const base64 = await new File(manipulated.uri).base64();
+    return { uri: manipulated.uri, base64 };
+  };
+
+  const pickVerifyIdPhoto = async () => {
+    setVerifyError('');
+    try {
+      const photo = await captureVerificationPhoto(ImagePicker.CameraType.back);
+      if (photo) setVerifyIdPhoto(photo);
+    } catch (err) {
+      setVerifyError((err as Error).message);
+    }
+  };
+
+  const pickVerifySelfie = async () => {
+    setVerifyError('');
+    try {
+      const photo = await captureVerificationPhoto(ImagePicker.CameraType.front);
+      if (photo) setVerifySelfie(photo);
+    } catch (err) {
+      setVerifyError((err as Error).message);
+    }
+  };
+
+  const submitVerification = async () => {
+    if (!verifyRole || !verifyIdPhoto || !verifySelfie) return;
+    const cardNumber = verifyCardNumber.trim().toUpperCase();
+    if (!GHANA_CARD_NUMBER_PATTERN.test(cardNumber)) {
+      setVerifyError('Enter a valid Ghana Card number, e.g. GHA-123456789-0.');
+      return;
+    }
+    setVerifyLoading(true);
+    setVerifyError('');
+    const { data, error } = await supabase.functions.invoke('dojah-verify', {
+      body: {
+        role: verifyRole,
+        ghanaCardNumber: cardNumber,
+        idImageBase64: verifyIdPhoto.base64,
+        selfieImageBase64: verifySelfie.base64,
+      },
+    });
+    setVerifyLoading(false);
+    if (error || !data) {
+      setVerifyError(await edgeFunctionErrorMessage(error, 'Verification failed. Please try again.'));
+      return;
+    }
+    if (data.status !== 'approved') {
+      setVerifyError(data.message ?? 'Verification failed. Please try again.');
+      return;
+    }
+    if (verifyRole === 'tenant') setTenantKycStatus('approved');
+    else setLandlordKycStatus('approved');
+    setVerifySuccess(true);
+  };
 
 
   const [screen, setScreen] = useState<Screen>('splash');
@@ -595,13 +651,14 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
 
       const tryLandlord = async () => {
         const { data: landlordRow, error } = await supabase
-          .from('landlords').select('id, first_name, last_name, photo_url').eq('clerk_user_id', clerkId).maybeSingle();
+          .from('landlords').select('id, first_name, last_name, photo_url, kyc_status').eq('clerk_user_id', clerkId).maybeSingle();
         if (cancelled) return true;
         if (error) console.error(error);
         if (landlordRow) {
           setLandlordId(landlordRow.id);
           setLandlordName(formatFullName(landlordRow.first_name, landlordRow.last_name));
           setLandlordPhotoUrl(landlordRow.photo_url ?? null);
+          setLandlordKycStatus(landlordRow.kyc_status ?? null);
           setRole('landlord');
           setScreen('landlordDashboard');
           return true;
@@ -611,7 +668,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
 
       const tryTenant = async () => {
         const { data: tenantRow, error } = await supabase
-          .from('tenants').select('id, first_name, last_name, phone, room_id').eq('clerk_user_id', clerkId).maybeSingle();
+          .from('tenants').select('id, first_name, last_name, phone, room_id, kyc_status').eq('clerk_user_id', clerkId).maybeSingle();
         if (cancelled) return true;
         if (error) console.error(error);
         if (tenantRow) {
@@ -619,6 +676,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
           setTenantName(formatFullName(tenantRow.first_name, tenantRow.last_name));
           setTenantPhone(tenantRow.phone ?? '');
           setTenantRoomId(tenantRow.room_id ? String(tenantRow.room_id) : null);
+          setTenantKycStatus(tenantRow.kyc_status ?? null);
           setRole('tenant');
           setScreen('tenantDashboard');
           return true;
@@ -640,7 +698,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         const orFilters = [newPhone && `phone.eq.${newPhone}`, newEmail && `email.eq.${newEmail}`].filter(Boolean).join(',');
         const { data: candidates, error } = await supabase
           .from('landlords')
-          .select('id, first_name, last_name, photo_url')
+          .select('id, first_name, last_name, photo_url, kyc_status')
           .or(orFilters)
           .limit(2);
         if (cancelled) return true;
@@ -655,6 +713,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
           setLandlordId(match.id);
           setLandlordName(formatFullName(match.first_name, match.last_name));
           setLandlordPhotoUrl(match.photo_url ?? null);
+          setLandlordKycStatus(match.kyc_status ?? null);
           setRole('landlord');
           setScreen('landlordDashboard');
           return true;
@@ -670,7 +729,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
         const orFilters = [newPhone && `phone.eq.${newPhone}`, newEmail && `email.eq.${newEmail}`].filter(Boolean).join(',');
         const { data: candidates, error } = await supabase
           .from('tenants')
-          .select('id, first_name, last_name, phone, room_id')
+          .select('id, first_name, last_name, phone, room_id, kyc_status')
           .or(orFilters)
           .limit(2);
         if (cancelled) return true;
@@ -686,6 +745,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
           setTenantName(formatFullName(match.first_name, match.last_name));
           setTenantPhone(match.phone ?? '');
           setTenantRoomId(match.room_id ? String(match.room_id) : null);
+          setTenantKycStatus(match.kyc_status ?? null);
           setRole('tenant');
           setScreen('tenantDashboard');
           return true;
@@ -849,6 +909,15 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     const code = otp.join('');
     try {
       const result = await signUp.attemptEmailAddressVerification({ code });
+      // Mirrors the same check in handleVerifyOtp's phone path: the email
+      // itself can verify fine while the sign-up as a whole still can't
+      // reach 'complete', because the Clerk instance also requires some
+      // other field (e.g. phone_number) that this email-only form never
+      // collects. Surfacing missingFields turns that into an actionable
+      // message instead of an opaque "Unexpected status".
+      if (result.status === 'missing_requirements') {
+        throw new Error(`Your Clerk project also requires: ${result.missingFields.join(', ')}. Adjust this in the Clerk Dashboard under User & Authentication, or collect it in this form.`);
+      }
       if (result.status !== 'complete') throw new Error(`Unexpected status: ${result.status}`);
       await setActive({ session: result.createdSessionId });
     } catch (err: any) {
@@ -980,11 +1049,13 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     setLandlordId(null);
     setLandlordName('');
     setLandlordPhotoUrl(null);
+    setLandlordKycStatus(null);
     setTenantProfileId(null);
     setTenantName('');
     setTenantPhone('');
     setTenantRoomId(null);
     setTenantRoomInfo(null);
+    setTenantKycStatus(null);
     setNewTenantFirstName('');
     setNewTenantLastName('');
     setNewTenantDobDay('');
@@ -1400,6 +1471,14 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
 
   const handleAddProperty = async () => {
     setAddPropertyError('');
+    // Also enforced server-side by the rooms_insert_own RLS policy - this
+    // just avoids creating an orphaned property (with no rooms, since the
+    // insert below would be the one RLS actually blocks) and gives a
+    // message that says what to do next instead of a generic RLS denial.
+    if (landlordKycStatus !== 'approved') {
+      setAddPropertyError('Please verify your identity before listing a room.');
+      return;
+    }
     setAddPropertySaving(true);
     const { data: propertyData, error: propError } = await supabase
       .from('properties')
@@ -1803,8 +1882,12 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
 
   const handleAddRoom = async () => {
     if (!selectedPropertyId) return;
-    setAddingRoom(true);
     setEditPropertyError('');
+    if (landlordKycStatus !== 'approved') {
+      setEditPropertyError('Please verify your identity before listing a room.');
+      return;
+    }
+    setAddingRoom(true);
     const { error } = await supabase.from('rooms').insert({
       property_id: selectedPropertyId,
       room_number: newRoomNumber.trim(),
@@ -2335,6 +2418,22 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
           </LinearGradient>
         </View>
 
+        {landlordKycStatus !== 'approved' ? (
+          <TouchableOpacity
+            style={{ flexDirection: 'row', alignItems: 'center', marginHorizontal: 16, marginBottom: 20, backgroundColor: 'rgba(242,184,75,0.12)', borderWidth: 1, borderColor: 'rgba(242,184,75,0.4)', borderRadius: 18, padding: 16, gap: 12 }}
+            onPress={() => startVerification('landlord')}
+          >
+            <Feather name="shield" size={20} color={COLORS.amber} />
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: COLORS.text, fontFamily: FONT_DISPLAY, fontSize: 14 }}>Verify your identity</Text>
+              <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY_REGULAR, fontSize: 12, marginTop: 2 }}>
+                {landlordKycStatus === 'rejected' ? 'Verification failed — tap to try again' : 'Required before you can list a room'}
+              </Text>
+            </View>
+            <Feather name="chevron-right" size={17} color={COLORS.textMuted} />
+          </TouchableOpacity>
+        ) : null}
+
         <TouchableOpacity
           style={{ flexDirection: 'row', alignItems: 'center', marginHorizontal: 16, marginBottom: 20, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, borderRadius: 18, padding: 16, gap: 12, ...CARD_SHADOW }}
           onPress={() => setScreen('withdraw')}
@@ -2422,7 +2521,7 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
             );
           })
         )}
-        <TouchableOpacity style={s.addButton} onPress={() => setScreen('addProperty')}>
+        <TouchableOpacity style={s.addButton} onPress={() => landlordKycStatus === 'approved' ? setScreen('addProperty') : startVerification('landlord')}>
           <Feather name="plus" size={16} color={COLORS.emerald} />
           <Text style={s.addButtonText}>Add Property</Text>
         </TouchableOpacity>
@@ -3038,6 +3137,10 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
                 <TouchableOpacity
                   style={s.payButton}
                   onPress={() => {
+                    if (tenantKycStatus !== 'approved') {
+                      startVerification('tenant');
+                      return;
+                    }
                     const remaining = Math.max(0, tenantRoomInfo.rent_amount - tenantPaidThisMonth);
                     setMomoProvider('MTN');
                     setMomoNumber('');
@@ -3051,9 +3154,11 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
                     setScreen('payment');
                   }}
                 >
-                  <Feather name="credit-card" size={16} color="#06251C" />
+                  <Feather name={tenantKycStatus !== 'approved' ? 'shield' : 'credit-card'} size={16} color="#06251C" />
                   <Text style={s.payButtonText}>
-                    Pay {tenantPaidThisMonth > 0 ? 'Remaining' : 'Rent'} — GH₵ {Math.max(0, tenantRoomInfo.rent_amount - tenantPaidThisMonth)}
+                    {tenantKycStatus !== 'approved'
+                      ? 'Verify Identity to Pay'
+                      : `Pay ${tenantPaidThisMonth > 0 ? 'Remaining' : 'Rent'} — GH₵ ${Math.max(0, tenantRoomInfo.rent_amount - tenantPaidThisMonth)}`}
                   </Text>
                 </TouchableOpacity>
               </>
@@ -3413,50 +3518,77 @@ Alert.alert('Upload Failed', 'Could not upload your Ghana Card. Check your conne
     );
   }
 
-  if (screen === 'kycUpload') {
+  if (screen === 'verifyIdentity') {
+    const backScreen: Screen = verifyRole === 'landlord' ? 'landlordDashboard' : 'tenantDashboard';
 
-if (kycSuccess) {
-return (
-<View style={[s.container, { justifyContent: 'center' }]}>
-<Text style={{ fontSize: 60, textAlign: 'center' }}>✅</Text>
-<Text style={[s.heading, { marginTop: 16 }]}>Submitted!</Text>
-<Text style={s.subtitle}>Your Ghana Card has been submitted. Verification usually takes 24 to 48 hours.</Text>
-<TouchableOpacity style={s.button} onPress={() => setScreen('tenantDashboard')}>
-<Text style={s.buttonText}>Back to Dashboard</Text>
-</TouchableOpacity>
-</View>
-);
+    if (verifySuccess) {
+      return (
+        <View style={[s.container, { justifyContent: 'center' }]}>
+          <Text style={{ fontSize: 60, textAlign: 'center' }}>✅</Text>
+          <Text style={[s.heading, { marginTop: 16 }]}>Verified!</Text>
+          <Text style={s.subtitle}>Your identity has been confirmed.</Text>
+          <TouchableOpacity style={s.button} onPress={() => setScreen(backScreen)}>
+            <Text style={s.buttonText}>Back to Dashboard</Text>
+          </TouchableOpacity>
+        </View>
+      );
+    }
+
+    const photoTile = (label: string, photo: { uri: string } | null, onPress: () => void) => (
+      <TouchableOpacity onPress={onPress} style={{ margin: 16, marginBottom: 0, backgroundColor: COLORS.surface, borderRadius: 16, padding: photo ? 8 : 32, alignItems: 'center', borderWidth: 2, borderColor: COLORS.amber, borderStyle: 'dashed' }}>
+        {photo ? (
+          <Image source={{ uri: photo.uri }} style={{ width: 260, height: 170, borderRadius: 12 }} />
+        ) : (
+          <>
+            <Feather name="camera" size={36} color={COLORS.amber} />
+            <Text style={{ color: COLORS.amber, marginTop: 10, fontSize: 15, fontFamily: FONT_BODY, textAlign: 'center' }}>{label}</Text>
+          </>
+        )}
+      </TouchableOpacity>
+    );
+
+    const canSubmit = !verifyLoading && GHANA_CARD_NUMBER_PATTERN.test(verifyCardNumber.trim().toUpperCase()) && !!verifyIdPhoto && !!verifySelfie;
+
+    return (
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }}>
+          <View style={s.dashHeader}>
+            <TouchableOpacity onPress={() => setScreen(backScreen)}>
+              <Text style={s.backText}>← Back</Text>
+            </TouchableOpacity>
+            <Text style={s.heading}>Verify Identity</Text>
+            <View style={{ width: 40 }} />
+          </View>
+          <Text style={[s.subtitle, { marginHorizontal: 24 }]}>
+            We check your Ghana Card against the national ID database and confirm your selfie matches it. This only takes a minute.
+          </Text>
+
+          <View style={{ marginHorizontal: 16 }}>
+            <Text style={s.inputLabel}>Ghana Card Number</Text>
+            <TextInput
+              style={s.input}
+              placeholder="GHA-123456789-0"
+              placeholderTextColor={COLORS.textMuted}
+              autoCapitalize="characters"
+              value={verifyCardNumber}
+              onChangeText={setVerifyCardNumber}
+            />
+          </View>
+
+          {photoTile('Take a photo of the front of your Ghana Card', verifyIdPhoto, pickVerifyIdPhoto)}
+          {photoTile('Take a selfie of yourself', verifySelfie, pickVerifySelfie)}
+
+          {verifyError ? <Text style={[s.errorText, { marginHorizontal: 16, marginTop: 12 }]}>{verifyError}</Text> : null}
+
+          <TouchableOpacity style={[s.button, { margin: 16 }, !canSubmit && s.buttonDisabled]} disabled={!canSubmit} onPress={submitVerification}>
+            {verifyLoading ? <ActivityIndicator color="#fff" /> : <Text style={s.buttonText}>Verify Identity</Text>}
+          </TouchableOpacity>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    );
+  }
+
 }
-
-return (
-<ScrollView style={{ flex: 1, backgroundColor: '#0A1628' }}>
-<View style={s.dashHeader}>
-<TouchableOpacity onPress={() => setScreen('tenantDashboard')}>
-<Text style={s.backText}>← Back</Text>
-</TouchableOpacity>
-<Text style={s.heading}>Verify Identity</Text>
-<View style={{ width: 40 }} />
-</View>
-<Text style={[s.subtitle, { marginHorizontal: 24 }]}>Upload a clear photo of your Ghana Card to verify your identity. This helps landlords trust you as a tenant.</Text>
-<TouchableOpacity onPress={pickImage} style={{ margin: 16, backgroundColor: '#1A2E4A', borderRadius: 16, padding: 40, alignItems: 'center', borderWidth: 2, borderColor: '#F39C12', borderStyle: 'dashed' }}>
-{kycImage ? (
-<Image source={{ uri: kycImage }} style={{ width: 280, height: 180, borderRadius: 12 }} />
-) : (
-<>
-<Text style={{ fontSize: 48, textAlign: 'center' }}>📷</Text>
-<Text style={{ color: '#F39C12', marginTop: 12, fontSize: 16, textAlign: 'center' }}>Tap to upload your Ghana Card</Text>
-</>
-)}
-</TouchableOpacity>
-<TouchableOpacity style={[s.button, { margin: 16 }, (!kycImage || kycLoading) && s.buttonDisabled]} disabled={!kycImage || kycLoading} onPress={submitKyc}>
-{kycLoading ? <ActivityIndicator color="#fff" /> : <Text style={s.buttonText}>Submit Ghana Card</Text>}
-</TouchableOpacity>
-</ScrollView>
-);
-}
-
-}
-
 
 const s = StyleSheet.create({
   container: { flex: 1, backgroundColor: COLORS.bg, alignItems: 'center', justifyContent: 'center', padding: 24 },

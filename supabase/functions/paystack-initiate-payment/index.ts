@@ -99,12 +99,18 @@ Deno.serve(async (req) => {
   }
   const { data: callerTenant, error: callerTenantError } = await supabase
     .from('tenants')
-    .select('room_id')
+    .select('room_id, kyc_status')
     .eq('id', tenantId)
     .maybeSingle();
   if (callerTenantError) return json({ error: 'Could not verify your account.' }, 500);
   if (callerTenant?.room_id !== roomId) {
     return json({ error: 'You can only pay rent for the room you are assigned to.' }, 403);
+  }
+  // Enforced here, not just in the UI, since this function is reachable
+  // directly with the anon key: an unverified tenant can't be trusted to
+  // be who their profile says they are, so no charge is initiated for them.
+  if (callerTenant?.kyc_status !== 'approved') {
+    return json({ error: 'Please verify your identity before paying rent.', code: 'kyc_required' }, 403);
   }
 
   // Only new-payment attempts count against the limit - resubmitting an

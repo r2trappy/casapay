@@ -6,7 +6,7 @@ CasaRentPay is a mobile app for rent collection and property management in Ghana
 - Tenant role flow and room request system
 - Landlord property and room management
 - Mobile Money / rent payment flow
-- Clerk phone and email authentication
+- Clerk email and password authentication with email verification codes and password reset
 - Supabase-based persistence and storage
 
 ## Tech Stack

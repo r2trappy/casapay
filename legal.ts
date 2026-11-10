@@ -30,8 +30,8 @@ const PRIVACY_POLICY: LegalDoc = {
       heading: 'What we collect',
       body:
         'From everyone who signs up:\n' +
-        '• Your phone number, used to sign you in with a one-time SMS code.\n' +
-        '• Your email address, if you choose to sign in with email.\n\n' +
+        '• Your email address, used to create your account and sign you in.\n' +
+        '• Your phone number, if you choose to add one to your profile.\n\n' +
         'From tenants:\n' +
         '• Your first and last name, date of birth, and occupation.\n' +
         '• The room you request and the room you are assigned to, and when.\n' +
@@ -66,7 +66,7 @@ const PRIVACY_POLICY: LegalDoc = {
       heading: 'Service providers we use',
       body:
         'We share only what each provider needs to do its job for us:\n' +
-        '• Clerk: sign-in and account security. Receives your phone number and email, and sends your sign-in codes.\n' +
+        '• Clerk: sign-in and account security. Receives your email address, and sends your email verification and password-reset codes.\n' +
         '• Supabase: hosts our database and file storage, which holds everything listed above.\n' +
         '• Paystack: processes mobile money payments. Receives your mobile money number, network, and the payment amount.\n' +
         '• Arkesel: sends rent reminder SMS messages. Receives your phone number, first name, rent amount, and room and property name.\n\n' +

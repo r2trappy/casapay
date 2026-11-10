@@ -17,7 +17,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { useFonts, Outfit_500Medium, Outfit_600SemiBold, Outfit_700Bold } from '@expo-google-fonts/outfit';
 import { Manrope_400Regular, Manrope_500Medium, Manrope_600SemiBold, Manrope_700Bold } from '@expo-google-fonts/manrope';
 import { supabase, setSupabaseTokenGetter } from './supabase';
-import { clerkErrorMessage } from './clerkErrors';
+import { clerkErrorMessage, missingFieldsMessage } from './clerkErrors';
 import { supabaseErrorMessage, edgeFunctionErrorMessage } from './supabaseErrors';
 import { evaluatePassword, PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_BREACH_NOTE, STRENGTH_LABELS } from './passwordPolicy';
 import { LEGAL_DOCS, type LegalDocKind } from './legal';
@@ -29,6 +29,15 @@ const CLERK_PUBLISHABLE_KEY = process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY!;
 // too so a mistyped number is caught before a camera capture is even asked
 // for, not just before the (billed) API call.
 const GHANA_CARD_NUMBER_PATTERN = /^GHA-\d{9}-\d$/;
+
+const formatPhoneNumber = (raw: string) => {
+  const trimmed = raw.replace(/[\s-]/g, '');
+  return trimmed.startsWith('+') ? trimmed : `+233${trimmed.replace(/^0/, '')}`;
+};
+const isOptionalPhoneValid = (raw: string) => raw.trim() === '' || /^\+\d{10,15}$/.test(formatPhoneNumber(raw));
+const storedPhone = (raw: string) => (raw.trim() === '' ? '' : formatPhoneNumber(raw));
+const PHONE_INVALID_MESSAGE = 'Enter a valid phone number, or leave it blank.';
+const AUTH_UNREACHABLE_MESSAGE = 'We could not reach the sign-in service. Check your connection and refresh the page.';
 
 const COLORS = {
   bg: '#0B1220',
@@ -174,7 +183,7 @@ function Avatar({ label, colors, photoUrl }: { label: string; colors: [string, s
   );
 }
 
-type Screen = 'splash' | 'onboarding' | 'roleSelect' | 'loginChoice' | 'signUp' | 'otp' | 'emailSignUp' | 'emailSignIn' | 'emailVerify' | 'completeProfile' | 'editProfile' | 'landlordDashboard' | 'editLandlordProfile' | 'requests' | 'withdraw' | 'tenantDashboard' | 'browseRooms' | 'browsePropertyRooms' | 'payment' | 'addProperty' | 'propertyDetail' | 'verifyIdentity' | 'legal';
+type Screen = 'splash' | 'onboarding' | 'roleSelect' | 'emailSignUp' | 'emailSignIn' | 'emailVerify' | 'forgotPassword' | 'resetPassword' | 'completeProfile' | 'editProfile' | 'landlordDashboard' | 'editLandlordProfile' | 'requests' | 'withdraw' | 'tenantDashboard' | 'browseRooms' | 'browsePropertyRooms' | 'payment' | 'addProperty' | 'propertyDetail' | 'verifyIdentity' | 'legal';
 type Role = 'landlord' | 'tenant' | null;
 
 const UNIT_TYPES = ['Single Room', 'Self-Contained', 'Studio', 'One Bedroom', 'Two Bedroom', 'Three Bedroom', 'Shop', 'Office'] as const;
@@ -456,7 +465,7 @@ function AppScreens() {
   // The legal screen is reachable from more than one sign-up screen, so it
   // remembers where to go back to instead of hardcoding a parent.
   const [legalDoc, setLegalDoc] = useState<LegalDocKind>('privacy');
-  const [legalReturnScreen, setLegalReturnScreen] = useState<Screen>('signUp');
+  const [legalReturnScreen, setLegalReturnScreen] = useState<Screen>('emailSignUp');
   const openLegal = (kind: LegalDocKind) => {
     setLegalDoc(kind);
     setLegalReturnScreen(screen);
@@ -492,7 +501,14 @@ function AppScreens() {
 
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState('');
-  const [pendingSignIn, setPendingSignIn] = useState(false);
+  useEffect(() => {
+    if (authLoaded) return;
+    const timer = setTimeout(() => {
+      setAuthError(AUTH_UNREACHABLE_MESSAGE);
+      setScreen(prev => (prev === 'splash' ? 'roleSelect' : prev));
+    }, 25000);
+    return () => clearTimeout(timer);
+  }, [authLoaded]);
   const [landlordId, setLandlordId] = useState<string | null>(null);
   const [landlordName, setLandlordName] = useState('');
   const [landlordPhotoUrl, setLandlordPhotoUrl] = useState<string | null>(null);
@@ -646,14 +662,13 @@ function AppScreens() {
       // actively navigating through pre-auth — this effect re-runs on every
       // `role` change (picking Landlord/Tenant), and without this guard it
       // used to bounce straight back to roleSelect mid-flow.
-      const preAuthScreens: Screen[] = ['onboarding', 'roleSelect', 'loginChoice', 'signUp', 'otp', 'emailSignUp', 'emailSignIn', 'emailVerify'];
+      const preAuthScreens: Screen[] = ['onboarding', 'roleSelect', 'emailSignUp', 'emailSignIn', 'emailVerify', 'forgotPassword', 'resetPassword', 'legal'];
       setScreen(prev => (preAuthScreens.includes(prev) ? prev : onboardingSeen ? 'roleSelect' : 'onboarding'));
       return;
     }
     let cancelled = false;
     (async () => {
       const clerkId = user.id;
-      const newPhone = user.primaryPhoneNumber?.phoneNumber ?? '';
       const newEmail = user.primaryEmailAddress?.emailAddress ?? '';
 
       const tryLandlord = async () => {
@@ -701,8 +716,8 @@ function AppScreens() {
       // through to "new user" rather than risk attaching someone's real
       // payment history to the wrong account.
       const tryRelinkLandlord = async () => {
-        if (!newPhone && !newEmail) return false;
-        const orFilters = [newPhone && `phone.eq.${newPhone}`, newEmail && `email.eq.${newEmail}`].filter(Boolean).join(',');
+        if (!newEmail) return false;
+        const orFilters = `email.eq.${newEmail}`;
         const { data: candidates, error } = await supabase
           .from('landlords')
           .select('id, first_name, last_name, photo_url, kyc_status')
@@ -726,14 +741,14 @@ function AppScreens() {
           return true;
         }
         if (candidates && candidates.length > 1) {
-          console.warn('tryRelinkLandlord: ambiguous match on phone/email, skipping auto-relink', { newPhone, newEmail });
+          console.warn('tryRelinkLandlord: ambiguous match on phone/email, skipping auto-relink', { newEmail });
         }
         return false;
       };
 
       const tryRelinkTenant = async () => {
-        if (!newPhone && !newEmail) return false;
-        const orFilters = [newPhone && `phone.eq.${newPhone}`, newEmail && `email.eq.${newEmail}`].filter(Boolean).join(',');
+        if (!newEmail) return false;
+        const orFilters = `email.eq.${newEmail}`;
         const { data: candidates, error } = await supabase
           .from('tenants')
           .select('id, first_name, last_name, phone, room_id, kyc_status')
@@ -758,7 +773,7 @@ function AppScreens() {
           return true;
         }
         if (candidates && candidates.length > 1) {
-          console.warn('tryRelinkTenant: ambiguous match on phone/email, skipping auto-relink', { newPhone, newEmail });
+          console.warn('tryRelinkTenant: ambiguous match on phone/email, skipping auto-relink', { newEmail });
         }
         return false;
       };
@@ -766,7 +781,7 @@ function AppScreens() {
       const createLandlordProfile = async () => {
         const { data: created, error: createErr } = await supabase
           .from('landlords')
-          .insert({ clerk_user_id: clerkId, first_name: 'New User', phone: newPhone, email: newEmail || null })
+          .insert({ clerk_user_id: clerkId, first_name: 'New User', phone: '', email: newEmail || null })
           .select('id')
           .single();
         if (cancelled) return;
@@ -803,6 +818,17 @@ function AppScreens() {
       if (await tryTenant()) return;
       if (await tryRelinkLandlord()) return;
       if (await tryRelinkTenant()) return;
+      const savedRole = user.unsafeMetadata?.role;
+      if (savedRole === 'landlord') {
+        setRole('landlord');
+        await createLandlordProfile();
+        return;
+      }
+      if (savedRole === 'tenant') {
+        setRole('tenant');
+        setScreen('completeProfile');
+        return;
+      }
       setScreen('roleSelect');
     })().catch(err => {
       if (cancelled) return;
@@ -813,94 +839,37 @@ function AppScreens() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authLoaded, isSignedIn, user?.id, role, onboardingSeen]);
 
-  // Sends the OTP SMS to the tenant or landlord phone number via Clerk
-  const handleContinuePhone = async () => {
-    if (!signIn || !signUp) return;
-    setAuthError('');
-    setAuthSubmitting(true);
-    // Typing a full "+"-prefixed number bypasses the Ghana prefix — lets you
-    // sign in with a Clerk test number (e.g. +1 201-555-01XX, fixed code
-    // 424242) without spending real SMS credits during development.
-    // Local Ghana numbers are written with a leading 0 (e.g. 0591068720),
-    // which must be dropped when prefixing +233 - otherwise the combined
-    // number has an extra digit and Clerk always rejects it as invalid.
-    const fullPhone = phone.startsWith('+') ? phone : `+233${phone.replace(/^0/, '')}`;
-    try {
-      const attempt = await signIn.create({ identifier: fullPhone });
-      const phoneFactor = attempt.supportedFirstFactors?.find(
-        (f): f is typeof f & { phoneNumberId: string } => f.strategy === 'phone_code'
-      );
-      if (!phoneFactor) throw new Error('Phone code sign-in is not available for this account.');
-      await signIn.prepareFirstFactor({ strategy: 'phone_code', phoneNumberId: phoneFactor.phoneNumberId });
-      setPendingSignIn(true);
-      setOtp(['', '', '', '', '', '']);
-      setScreen('otp');
-    } catch (err: any) {
-      const notFound = err?.errors?.some((e: any) => e.code === 'form_identifier_not_found');
-      if (notFound) {
-        try {
-          await signUp.create({ phoneNumber: fullPhone });
-          await signUp.preparePhoneNumberVerification();
-          setPendingSignIn(false);
-          setOtp(['', '', '', '', '', '']);
-          setScreen('otp');
-        } catch (signUpErr: any) {
-          setAuthError(clerkErrorMessage(signUpErr, 'Failed to start sign up').message);
-        }
-      } else {
-        setAuthError(clerkErrorMessage(err, 'Failed to start sign in').message);
-      }
-    } finally {
-      setAuthSubmitting(false);
-    }
-  };
-
-  // Verifies the OTP code entered by the user and completes sign in
-  // Verifies the OTP code entered by the user and completes sign in
-  const handleVerifyOtp = async () => {
-    if (!signIn || !signUp) return;
-    setAuthError('');
-    setAuthSubmitting(true);
-    const code = otp.join('');
-    try {
-      if (pendingSignIn) {
-        const result = await signIn.attemptFirstFactor({ strategy: 'phone_code', code });
-        if (result.status !== 'complete') throw new Error(`Unexpected status: ${result.status}`);
-        await setActive({ session: result.createdSessionId });
-      } else {
-        const result = await signUp.attemptPhoneNumberVerification({ code });
-        if (result.status === 'missing_requirements') {
-          throw new Error(`Your Clerk project also requires: ${result.missingFields.join(', ')}. Adjust this in the Clerk Dashboard under User & Authentication.`);
-        }
-        if (result.status !== 'complete') throw new Error(`Unexpected status: ${result.status}`);
-        await setActive({ session: result.createdSessionId });
-      }
-    } catch (err: any) {
-      setAuthError(clerkErrorMessage(err, 'Verification failed').message);
-    } finally {
-      setAuthSubmitting(false);
-    }
-  };
-
   const handleFinishOnboarding = async () => {
     await AsyncStorage.setItem('onboarding_seen', 'true');
     setOnboardingSeen(true);
     setScreen('roleSelect');
   };
 
-  // Starts email sign-up and sends the verification code; the actual
-  // account isn't created until that code is confirmed on 'emailVerify'.
+  const startSignUp = (picked: 'landlord' | 'tenant') => {
+    setRole(picked);
+    setAuthError('');
+    setEmailError('');
+    setEmailAlreadyRegistered(false);
+    if (!isSignedIn) setScreen('emailSignUp');
+  };
+
   const handleEmailSignUp = async () => {
     setEmailError('');
     setEmailAlreadyRegistered(false);
     if (!email.trim() || !password) return setEmailError('Enter your email and password.');
     if (!evaluatePassword(password).isValid) return setEmailError('Choose a password that meets all the requirements below.');
-    if (!signUp) return setEmailError('Email sign-up is not available right now.');
+    if (!signUp) return setEmailError('Sign-up is not available right now. Please refresh and try again.');
     setAuthSubmitting(true);
     try {
-      await signUp.create({ emailAddress: email.trim(), password });
+      const created = await signUp.create({ emailAddress: email.trim(), password, unsafeMetadata: role ? { role } : {} });
+      const stillMissing = created.missingFields.filter(f => f !== 'email_address' && f !== 'password');
+      if (stillMissing.length > 0) {
+        setEmailError(missingFieldsMessage(stillMissing));
+        return;
+      }
       await signUp.prepareEmailAddressVerification({ strategy: 'email_code' });
       setOtp(['', '', '', '', '', '']);
+      setAuthError('');
       setScreen('emailVerify');
     } catch (err: any) {
       const info = clerkErrorMessage(err, 'Sign up failed. Please try again.');
@@ -911,28 +880,39 @@ function AppScreens() {
     }
   };
 
-  // Confirms the code sent by handleEmailSignUp and activates the session —
-  // setActive flips isSignedIn, and the routing effect above takes it from there.
+  const handleResendEmailCode = async () => {
+    if (!signUp) return;
+    setAuthError('');
+    try {
+      await signUp.prepareEmailAddressVerification({ strategy: 'email_code' });
+      setOtp(['', '', '', '', '', '']);
+    } catch (err: any) {
+      setAuthError(clerkErrorMessage(err, 'Could not resend the code. Please try again.').message);
+    }
+  };
+
   const handleVerifyEmailCode = async () => {
     if (!signUp || !setActive) return;
     setAuthError('');
     setAuthSubmitting(true);
-    const code = otp.join('');
     try {
-      const result = await signUp.attemptEmailAddressVerification({ code });
-      // Mirrors the same check in handleVerifyOtp's phone path: the email
-      // itself can verify fine while the sign-up as a whole still can't
-      // reach 'complete', because the Clerk instance also requires some
-      // other field (e.g. phone_number) that this email-only form never
-      // collects. Surfacing missingFields turns that into an actionable
-      // message instead of an opaque "Unexpected status".
-      if (result.status === 'missing_requirements') {
-        throw new Error(`Your Clerk project also requires: ${result.missingFields.join(', ')}. Adjust this in the Clerk Dashboard under User & Authentication, or collect it in this form.`);
+      const result = await signUp.attemptEmailAddressVerification({ code: otp.join('') });
+      if (result.status === 'complete') {
+        await setActive({ session: result.createdSessionId });
+        return;
       }
-      if (result.status !== 'complete') throw new Error(`Unexpected status: ${result.status}`);
-      await setActive({ session: result.createdSessionId });
+      if (result.status === 'missing_requirements') {
+        setAuthError(missingFieldsMessage(result.missingFields));
+        return;
+      }
+      if ((result.status as string) === 'needs_second_factor') {
+        setAuthError('This account needs an extra verification step that the app does not support yet.');
+        return;
+      }
+      setAuthError('This sign-up could not be completed. Please start again.');
+      setScreen('emailSignUp');
     } catch (err: any) {
-      setAuthError(clerkErrorMessage(err, 'Verification failed').message);
+      setAuthError(clerkErrorMessage(err, 'Verification failed. Please try again.').message);
     } finally {
       setAuthSubmitting(false);
     }
@@ -941,14 +921,72 @@ function AppScreens() {
   const handleEmailSignIn = async () => {
     setEmailError('');
     if (!email.trim() || !password) return setEmailError('Enter your email and password.');
-    if (!signIn || !setActive) return setEmailError('Email sign-in is not available right now.');
+    if (!signIn || !setActive) return setEmailError('Sign-in is not available right now. Please refresh and try again.');
     setAuthSubmitting(true);
     try {
       const result = await signIn.create({ identifier: email.trim(), password });
-      if (result.status !== 'complete' || !result.createdSessionId) throw new Error('Email verification is required before signing in.');
-      await setActive({ session: result.createdSessionId });
+      if (result.status === 'complete' && result.createdSessionId) {
+        await setActive({ session: result.createdSessionId });
+        return;
+      }
+      if (result.status === 'needs_second_factor') {
+        setEmailError('This account needs an extra verification step that the app does not support yet.');
+        return;
+      }
+      if (result.status === 'needs_new_password') {
+        setEmailError('Your password needs to be reset before you can sign in.');
+        return;
+      }
+      setEmailError('Sign in could not be completed. Please try again or reset your password.');
     } catch (err: any) {
       setEmailError(clerkErrorMessage(err, 'Sign in failed. Check your email and password.').message);
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    setEmailError('');
+    if (!email.trim()) return setEmailError('Enter your email address.');
+    if (!signIn) return setEmailError('Password reset is not available right now. Please refresh and try again.');
+    setAuthSubmitting(true);
+    try {
+      await signIn.create({ strategy: 'reset_password_email_code', identifier: email.trim() });
+      setOtp(['', '', '', '', '', '']);
+      setPassword('');
+      setScreen('resetPassword');
+    } catch (err: any) {
+      setEmailError(clerkErrorMessage(err, 'Could not send the reset code. Please try again.').message);
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleResetPassword = async () => {
+    if (!signIn || !setActive) return;
+    setEmailError('');
+    if (!evaluatePassword(password).isValid) return setEmailError('Choose a password that meets all the requirements below.');
+    setAuthSubmitting(true);
+    try {
+      const attempt = await signIn.attemptFirstFactor({ strategy: 'reset_password_email_code', code: otp.join('') });
+      if (attempt.status === 'needs_new_password') {
+        const done = await signIn.resetPassword({ password });
+        if (done.status === 'complete' && done.createdSessionId) {
+          await setActive({ session: done.createdSessionId });
+          return;
+        }
+        setEmailError('');
+        setPassword('');
+        setScreen('emailSignIn');
+        return;
+      }
+      if (attempt.status === 'complete' && attempt.createdSessionId) {
+        await setActive({ session: attempt.createdSessionId });
+        return;
+      }
+      setEmailError('The password could not be reset. Please request a new code.');
+    } catch (err: any) {
+      setEmailError(clerkErrorMessage(err, 'Could not reset your password. Please try again.').message);
     } finally {
       setAuthSubmitting(false);
     }
@@ -962,8 +1000,9 @@ function AppScreens() {
     const { error: dobError, formatted: dob } = validateDateOfBirth(newTenantDobDay, newTenantDobMonth, newTenantDobYear);
     if (dobError) return setCompleteProfileError(dobError);
     if (!newTenantOccupation.trim()) return setCompleteProfileError('Enter your occupation.');
+    if (!isOptionalPhoneValid(phone)) return setCompleteProfileError(PHONE_INVALID_MESSAGE);
     setCompleteProfileSaving(true);
-    const newPhone = user.primaryPhoneNumber?.phoneNumber ?? '';
+    const newPhone = storedPhone(phone);
     const newEmail = user.primaryEmailAddress?.emailAddress ?? '';
     const { data: created, error } = await supabase
       .from('tenants')
@@ -993,6 +1032,7 @@ function AppScreens() {
     setNewTenantDobMonth('');
     setNewTenantDobYear('');
     setNewTenantOccupation('');
+    setPhone('');
     setScreen('tenantDashboard');
   };
 
@@ -1001,9 +1041,10 @@ function AppScreens() {
     setEditProfileError('');
     const { data } = await supabase
       .from('tenants')
-      .select('first_name, last_name, date_of_birth, occupation')
+      .select('first_name, last_name, date_of_birth, occupation, phone')
       .eq('id', tenantProfileId)
       .maybeSingle();
+    setPhone((data?.phone ?? '').replace(/^\+233/, ''));
     setNewTenantFirstName(data?.first_name ?? '');
     setNewTenantLastName(data?.last_name ?? '');
     if (data?.date_of_birth) {
@@ -1030,7 +1071,9 @@ function AppScreens() {
     const { error: dobError, formatted: dob } = validateDateOfBirth(newTenantDobDay, newTenantDobMonth, newTenantDobYear);
     if (dobError) return setEditProfileError(dobError);
     if (!newTenantOccupation.trim()) return setEditProfileError('Enter your occupation.');
+    if (!isOptionalPhoneValid(phone)) return setEditProfileError(PHONE_INVALID_MESSAGE);
     setEditProfileSaving(true);
+    const savedPhone = storedPhone(phone);
     const { error } = await supabase
       .from('tenants')
       .update({
@@ -1038,6 +1081,7 @@ function AppScreens() {
         last_name: newTenantLastName.trim(),
         date_of_birth: dob,
         occupation: newTenantOccupation.trim(),
+        phone: savedPhone,
       })
       .eq('id', tenantProfileId);
     setEditProfileSaving(false);
@@ -1046,6 +1090,8 @@ function AppScreens() {
       return;
     }
     setTenantName(formatFullName(newTenantFirstName.trim(), newTenantLastName.trim()));
+    setTenantPhone(savedPhone);
+    setPhone('');
     setScreen('tenantDashboard');
   };
 
@@ -1075,7 +1121,12 @@ function AppScreens() {
     setNewTenantOccupation('');
     setRole(null);
     setPhone('');
+    setEmail('');
+    setPassword('');
+    setAuthError('');
+    setEmailError('');
     setOtp(['', '', '', '', '', '']);
+    setScreen('roleSelect');
   };
 
   // Everything (database anonymisation, storage files, the Clerk user)
@@ -1432,7 +1483,8 @@ function AppScreens() {
     // (landlordName) - a multi-word last name can't be losslessly
     // recovered by splitting "First Last Names" back apart.
     if (landlordId) {
-      const { data } = await supabase.from('landlords').select('first_name, last_name').eq('id', landlordId).maybeSingle();
+      const { data } = await supabase.from('landlords').select('first_name, last_name, phone').eq('id', landlordId).maybeSingle();
+      setPhone((data?.phone ?? '').replace(/^\+233/, ''));
       setEditLandlordFirstName(data?.first_name ?? '');
       setEditLandlordLastName(data?.last_name ?? '');
     }
@@ -1461,6 +1513,7 @@ function AppScreens() {
     if (!landlordId) return;
     setEditLandlordError('');
     if (!editLandlordFirstName.trim()) return setEditLandlordError('Enter your first name.');
+    if (!isOptionalPhoneValid(phone)) return setEditLandlordError(PHONE_INVALID_MESSAGE);
     setEditLandlordSaving(true);
     const { error } = await supabase
       .from('landlords')
@@ -1468,6 +1521,7 @@ function AppScreens() {
         first_name: editLandlordFirstName.trim(),
         last_name: editLandlordLastName.trim() || null,
         photo_url: editLandlordPhotoUrl || null,
+        phone: storedPhone(phone),
       })
       .eq('id', landlordId);
     setEditLandlordSaving(false);
@@ -1477,6 +1531,7 @@ function AppScreens() {
     }
     setLandlordName(formatFullName(editLandlordFirstName.trim(), editLandlordLastName.trim()));
     setLandlordPhotoUrl(editLandlordPhotoUrl || null);
+    setPhone('');
     setScreen('landlordDashboard');
   };
 
@@ -2045,13 +2100,13 @@ function AppScreens() {
       <View style={s.container}>
         <Text style={s.heading}>Welcome to CasaRentPay</Text>
         <Text style={s.subtitle}>How will you be using the app?</Text>
-        {authError ? <Text style={s.errorText}>{authError}</Text> : null}
-        <TouchableOpacity style={s.cardLandlord} onPress={() => { setAuthError(''); setRole('landlord'); if (!isSignedIn) setScreen('loginChoice'); }}>
+        {authError && !(authLoaded && authError === AUTH_UNREACHABLE_MESSAGE) ? <Text style={s.errorText}>{authError}</Text> : null}
+        <TouchableOpacity style={s.cardLandlord} onPress={() => { startSignUp('landlord'); }}>
           <Feather name="home" size={34} color={COLORS.emerald} style={s.cardIcon} />
           <Text style={s.cardTitle}>I’m a Landlord</Text>
           <Text style={s.cardDesc}>Manage properties and collect rent</Text>
         </TouchableOpacity>
-        <TouchableOpacity style={s.cardTenant} onPress={() => { setAuthError(''); setRole('tenant'); if (!isSignedIn) setScreen('loginChoice'); }}>
+        <TouchableOpacity style={s.cardTenant} onPress={() => { startSignUp('tenant'); }}>
           <Feather name="key" size={34} color={COLORS.violet} style={s.cardIcon} />
           <Text style={s.cardTitle}>I’m a Tenant</Text>
           <Text style={s.cardDesc}>Find rooms and pay rent easily</Text>
@@ -2060,103 +2115,11 @@ function AppScreens() {
     );
   }
 
-  // ==================== LOGIN METHOD CHOICE ====================
-  if (screen === 'loginChoice') {
-    return (
-      <View style={s.container}>
-        <TouchableOpacity style={s.back} onPress={() => setScreen('roleSelect')}>
-          <Feather name="chevron-left" size={18} color={COLORS.text} />
-        </TouchableOpacity>
-        <Text style={s.heading}>Choose how to continue</Text>
-        <Text style={s.subtitle}>Phone and email both work — pick whichever’s easiest.</Text>
-        <TouchableOpacity style={s.cardLandlord} onPress={() => { setAuthError(''); setEmailError(''); setScreen('signUp'); }}>
-          <Feather name="smartphone" size={30} color={COLORS.emerald} style={s.cardIcon} />
-          <Text style={s.cardTitle}>Continue with Phone</Text>
-          <Text style={s.cardDesc}>We’ll text you a one-time code</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={s.cardTenant} onPress={() => { setAuthError(''); setEmailError(''); setEmailAlreadyRegistered(false); setScreen('emailSignIn'); }}>
-          <Feather name="mail" size={30} color={COLORS.violet} style={s.cardIcon} />
-          <Text style={s.cardTitle}>Continue with Email</Text>
-          <Text style={s.cardDesc}>Sign in with email and password</Text>
-        </TouchableOpacity>
-      </View>
-    );
-  }
-
-  // ==================== SIGN UP SCREEN ====================
-  if (screen === 'signUp') {
-    return (
-      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        <TouchableOpacity style={s.back} onPress={() => setScreen('loginChoice')}>
-          <Feather name="chevron-left" size={18} color={COLORS.text} />
-        </TouchableOpacity>
-        <Text style={s.heading}>{role === 'landlord' ? 'Landlord Sign Up' : 'Tenant Sign Up'}</Text>
-        <Text style={s.subtitle}>Enter your phone number to get started</Text>
-        <View style={s.inputContainer}>
-          <Text style={s.inputLabel}>Phone Number</Text>
-          <View style={s.phoneRow}>
-            <View style={s.flag}><Text style={s.flagText}>🇬🇭 +233</Text></View>
-            <TextInput style={[s.input, s.inputSpaced]} placeholder="XX XXX XXXX" placeholderTextColor={COLORS.textMuted} keyboardType="phone-pad" value={phone} onChangeText={setPhone} maxLength={15} />
-          </View>
-        </View>
-        <View nativeID="clerk-captcha" />
-        {authError ? <Text style={s.errorText}>{authError}</Text> : null}
-        <TouchableOpacity
-          style={[s.button, (phone.length < 9 || authSubmitting) && s.buttonDisabled]}
-          disabled={phone.length < 9 || authSubmitting}
-          onPress={handleContinuePhone}
-        >
-          <Text style={s.buttonText}>{authSubmitting ? 'Sending…' : 'Send OTP Code →'}</Text>
-        </TouchableOpacity>
-        {termsNotice}
-      </KeyboardAvoidingView>
-    );
-  }
-
-  // ==================== OTP VERIFICATION SCREEN ====================
-  if (screen === 'otp') {
-    const otpComplete = otp.every(d => d !== '');
-    return (
-      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        <TouchableOpacity style={s.back} onPress={() => setScreen('signUp')}>
-          <Feather name="chevron-left" size={18} color={COLORS.text} />
-        </TouchableOpacity>
-        <Text style={s.heading}>Verify Your Number</Text>
-        <Text style={s.subtitle}>We sent a 6-digit code to{'\n'}+233 {phone}</Text>
-        <View style={s.otpRow}>
-          {otp.map((digit, index) => (
-            <TextInput
-              key={index}
-              ref={ref => { inputs.current[index] = ref; }}
-              style={[s.otpBox, digit !== '' && s.otpBoxFilled]}
-              value={digit}
-              onChangeText={v => handleOtpChange(v, index)}
-              onKeyPress={e => handleOtpKeyPress(e.nativeEvent.key, index)}
-              keyboardType="number-pad"
-              textContentType="oneTimeCode"
-              autoComplete={index === 0 ? 'sms-otp' : 'off'}
-              textAlign="center"
-            />
-          ))}
-        </View>
-        {authError ? <Text style={s.errorText}>{authError}</Text> : null}
-        <TouchableOpacity
-          style={[s.button, (!otpComplete || authSubmitting) && s.buttonDisabled]}
-          disabled={!otpComplete || authSubmitting}
-          onPress={handleVerifyOtp}
-        >
-          <Text style={s.buttonText}>{authSubmitting ? 'Verifying…' : 'Verify & Continue →'}</Text>
-        </TouchableOpacity>
-        <TouchableOpacity onPress={handleContinuePhone}><Text style={s.resend}>Didn’t receive it? Resend code</Text></TouchableOpacity>
-      </KeyboardAvoidingView>
-    );
-  }
-
   // ==================== EMAIL SIGN UP ====================
   if (screen === 'emailSignUp') {
     return (
       <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        <TouchableOpacity style={s.back} onPress={() => setScreen('loginChoice')}>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('roleSelect')}>
           <Feather name="chevron-left" size={18} color={COLORS.text} />
         </TouchableOpacity>
         <Text style={s.heading}>{role === 'landlord' ? 'Landlord Sign Up' : 'Tenant Sign Up'}</Text>
@@ -2224,7 +2187,7 @@ function AppScreens() {
   if (screen === 'emailSignIn') {
     return (
       <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        <TouchableOpacity style={s.back} onPress={() => setScreen('loginChoice')}>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('roleSelect')}>
           <Feather name="chevron-left" size={18} color={COLORS.text} />
         </TouchableOpacity>
         <Text style={s.heading}>Welcome back</Text>
@@ -2251,6 +2214,9 @@ function AppScreens() {
           onPress={handleEmailSignIn}
         >
           <Text style={s.buttonText}>{authSubmitting ? 'Signing in…' : 'Sign In →'}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => { setEmailError(''); setScreen('forgotPassword'); }}>
+          <Text style={s.resend}>Forgot password?</Text>
         </TouchableOpacity>
         <TouchableOpacity onPress={() => { setEmailError(''); setEmailAlreadyRegistered(false); setScreen('emailSignUp'); }}>
           <Text style={s.resend}>Don’t have an account? Sign up</Text>
@@ -2280,7 +2246,7 @@ function AppScreens() {
               onKeyPress={e => handleOtpKeyPress(e.nativeEvent.key, index)}
               keyboardType="number-pad"
               textContentType="oneTimeCode"
-              autoComplete={index === 0 ? 'sms-otp' : 'off'}
+              autoComplete={index === 0 ? 'one-time-code' : 'off'}
               textAlign="center"
             />
           ))}
@@ -2293,7 +2259,81 @@ function AppScreens() {
         >
           <Text style={s.buttonText}>{authSubmitting ? 'Verifying…' : 'Verify & Continue →'}</Text>
         </TouchableOpacity>
-        <TouchableOpacity onPress={handleEmailSignUp}><Text style={s.resend}>Didn’t receive it? Resend code</Text></TouchableOpacity>
+        <TouchableOpacity onPress={handleResendEmailCode}><Text style={s.resend}>Didn’t receive it? Resend code</Text></TouchableOpacity>
+      </KeyboardAvoidingView>
+    );
+  }
+
+  if (screen === 'forgotPassword') {
+    return (
+      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('emailSignIn')}>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
+        </TouchableOpacity>
+        <Text style={s.heading}>Reset your password</Text>
+        <Text style={s.subtitle}>Enter your email and we’ll send you a 6-digit code</Text>
+        <View style={s.inputContainer}>
+          <Text style={s.inputLabel}>Email Address</Text>
+          <TextInput style={s.input} placeholder="your@email.com" placeholderTextColor={COLORS.textMuted} keyboardType="email-address" autoCapitalize="none" autoCorrect={false} value={email} onChangeText={setEmail} />
+        </View>
+        <View nativeID="clerk-captcha" />
+        {emailError ? <Text style={s.errorText}>{emailError}</Text> : null}
+        <TouchableOpacity
+          style={[s.button, (!email.trim() || authSubmitting) && s.buttonDisabled]}
+          disabled={!email.trim() || authSubmitting}
+          onPress={handleForgotPassword}
+        >
+          <Text style={s.buttonText}>{authSubmitting ? 'Sending…' : 'Send Code →'}</Text>
+        </TouchableOpacity>
+      </KeyboardAvoidingView>
+    );
+  }
+
+  if (screen === 'resetPassword') {
+    const otpComplete = otp.every(d => d !== '');
+    return (
+      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <TouchableOpacity style={s.back} onPress={() => setScreen('forgotPassword')}>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
+        </TouchableOpacity>
+        <Text style={s.heading}>Choose a new password</Text>
+        <Text style={s.subtitle}>We sent a 6-digit code to{'\n'}{email}</Text>
+        <View style={s.otpRow}>
+          {otp.map((digit, index) => (
+            <TextInput
+              key={index}
+              ref={ref => { inputs.current[index] = ref; }}
+              style={[s.otpBox, digit !== '' && s.otpBoxFilled]}
+              value={digit}
+              onChangeText={v => handleOtpChange(v, index)}
+              onKeyPress={e => handleOtpKeyPress(e.nativeEvent.key, index)}
+              keyboardType="number-pad"
+              textContentType="oneTimeCode"
+              autoComplete={index === 0 ? 'one-time-code' : 'off'}
+              textAlign="center"
+            />
+          ))}
+        </View>
+        <View style={s.inputContainer}>
+          <Text style={s.inputLabel}>New Password</Text>
+          <PasswordInput
+            value={password}
+            onChangeText={setPassword}
+            placeholder={`Minimum ${PASSWORD_MIN_LENGTH} characters`}
+            visible={showPassword}
+            onToggleVisible={() => setShowPassword(v => !v)}
+          />
+        </View>
+        <PasswordChecklist password={password} />
+        {emailError ? <Text style={s.errorText}>{emailError}</Text> : null}
+        <TouchableOpacity
+          style={[s.button, (!otpComplete || !evaluatePassword(password).isValid || authSubmitting) && s.buttonDisabled]}
+          disabled={!otpComplete || !evaluatePassword(password).isValid || authSubmitting}
+          onPress={handleResetPassword}
+        >
+          <Text style={s.buttonText}>{authSubmitting ? 'Saving…' : 'Reset Password →'}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={handleForgotPassword}><Text style={s.resend}>Didn’t receive it? Resend code</Text></TouchableOpacity>
       </KeyboardAvoidingView>
     );
   }
@@ -2323,6 +2363,13 @@ function AppScreens() {
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Occupation</Text>
             <TextInput style={s.input} placeholder="e.g. Nurse" placeholderTextColor={COLORS.textMuted} value={newTenantOccupation} onChangeText={setNewTenantOccupation} autoCorrect={false} />
+          </View>
+          <View style={s.inputContainer}>
+            <Text style={s.inputLabel}>Phone Number</Text>
+            <View style={s.phoneRow}>
+              <View style={s.flag}><Text style={s.flagText}>🇬🇭 +233</Text></View>
+              <TextInput style={[s.input, s.inputSpaced]} placeholder="XX XXX XXXX" placeholderTextColor={COLORS.textMuted} keyboardType="phone-pad" value={phone} onChangeText={setPhone} maxLength={15} />
+            </View>
           </View>
           {completeProfileError ? <Text style={s.errorText}>{completeProfileError}</Text> : null}
           <TouchableOpacity
@@ -2364,6 +2411,13 @@ function AppScreens() {
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Occupation</Text>
             <TextInput style={s.input} placeholder="e.g. Nurse" placeholderTextColor={COLORS.textMuted} value={newTenantOccupation} onChangeText={setNewTenantOccupation} autoCorrect={false} />
+          </View>
+          <View style={s.inputContainer}>
+            <Text style={s.inputLabel}>Phone Number</Text>
+            <View style={s.phoneRow}>
+              <View style={s.flag}><Text style={s.flagText}>🇬🇭 +233</Text></View>
+              <TextInput style={[s.input, s.inputSpaced]} placeholder="XX XXX XXXX" placeholderTextColor={COLORS.textMuted} keyboardType="phone-pad" value={phone} onChangeText={setPhone} maxLength={15} />
+            </View>
           </View>
           {editProfileError ? <Text style={s.errorText}>{editProfileError}</Text> : null}
           <TouchableOpacity
@@ -2568,6 +2622,13 @@ function AppScreens() {
           <View style={s.inputContainer}>
             <Text style={s.inputLabel}>Last Name</Text>
             <TextInput style={s.input} placeholder="e.g. Mensah" placeholderTextColor={COLORS.textMuted} value={editLandlordLastName} onChangeText={setEditLandlordLastName} autoCorrect={false} />
+          </View>
+          <View style={s.inputContainer}>
+            <Text style={s.inputLabel}>Phone Number</Text>
+            <View style={s.phoneRow}>
+              <View style={s.flag}><Text style={s.flagText}>🇬🇭 +233</Text></View>
+              <TextInput style={[s.input, s.inputSpaced]} placeholder="XX XXX XXXX" placeholderTextColor={COLORS.textMuted} keyboardType="phone-pad" value={phone} onChangeText={setPhone} maxLength={15} />
+            </View>
           </View>
 
           {editLandlordError ? <Text style={s.errorText}>{editLandlordError}</Text> : null}

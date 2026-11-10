@@ -6,12 +6,6 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "newArchEnabled": true,
-    "splash": {
-      "image": "./assets/splash-icon.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#ffffff"
-    },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "app.casarentpay",
@@ -25,7 +19,6 @@
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#ffffff"
       },
-      "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
       "package": "app.casarentpay",
       "versionCode": 1
@@ -41,11 +34,18 @@
         "expo-image-picker",
         {
           "photosPermission": "CasaRentPay uses your photos so you can add pictures of your properties, a profile photo, or your Ghana Card for identity verification.",
-          "cameraPermission": false,
+          "cameraPermission": "CasaRentPay uses your camera to take a photo of your Ghana Card and a selfie for identity verification.",
           "microphonePermission": false
         }
       ],
-      "expo-notifications"
+      "expo-notifications",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "backgroundColor": "#ffffff"
+        }
+      ]
     ]
   }
 }

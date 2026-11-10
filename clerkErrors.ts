@@ -29,6 +29,26 @@ function suggestionText(err: any): string {
   return ' ' + suggestions.map((s: any) => s.message).filter(Boolean).join(' ');
 }
 
+const FIELD_LABELS: Record<string, string> = {
+  email_address: 'email address',
+  password: 'password',
+  phone_number: 'phone number',
+  first_name: 'first name',
+  last_name: 'last name',
+  username: 'username',
+};
+
+export function missingFieldsMessage(fields: string[]): string {
+  const labels = fields.map(f => FIELD_LABELS[f] ?? f.replace(/_/g, ' '));
+  if (labels.length === 0) return 'We could not finish creating your account. Please try again.';
+  return `We still need your ${labels.join(' and ')} to finish creating your account.`;
+}
+
+function userFacing(text: string | undefined, fallback: string): string {
+  if (!text || /dashboard|clerk/i.test(text)) return fallback;
+  return text;
+}
+
 export function clerkErrorMessage(err: any, fallback: string): ClerkErrorInfo {
   const first = err?.errors?.[0];
   if (!first) {
@@ -63,10 +83,20 @@ export function clerkErrorMessage(err: any, fallback: string): ClerkErrorInfo {
     case 'verification_failed':
       return { message: 'That code has expired. Request a new one and try again.', isEmailAlreadyRegistered: false };
 
+    case 'too_many_requests':
+    case 'rate_limit_exceeded':
+      return { message: 'Too many attempts. Please wait a minute and try again.', isEmailAlreadyRegistered: false };
+    case 'form_password_incorrect':
+      return { message: 'Incorrect email or password.', isEmailAlreadyRegistered: false };
+    case 'form_identifier_not_found':
+      return { message: 'No account found with that email. Check the address or create an account.', isEmailAlreadyRegistered: false };
+    case 'session_exists':
+      return { message: 'You are already signed in. Please refresh the page.', isEmailAlreadyRegistered: false };
+
     // --- anything else: Clerk's own longMessage is always more complete
     // than message, so prefer it; log the full error for diagnosis.
     default:
       console.error('Unhandled Clerk error code:', first.code, err);
-      return { message: first.longMessage || first.message || fallback, isEmailAlreadyRegistered: false };
+      return { message: userFacing(first.longMessage || first.message, fallback), isEmailAlreadyRegistered: false };
   }
 }

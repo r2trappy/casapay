@@ -1,29 +1,26 @@
 import { useState, useRef, useEffect } from 'react';
-import { StyleSheet, Text, View, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Image } from 'react-native';
+import { StyleSheet, Text, View, TouchableOpacity, TextInput, KeyboardAvoidingView, Platform, ScrollView, ActivityIndicator, Image, Linking } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
 import { File } from 'expo-file-system';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import { decode as decodeBase64 } from 'base64-arraybuffer';
 import { WebView } from 'react-native-webview';
-import { ClerkProvider, useAuth, useUser, useSession } from '@clerk/expo';
+import * as DocumentPicker from 'expo-document-picker';
+import { AuthProvider, useAuth } from './auth';
+import { DOJAH_ENABLED } from './config';
 import { registerForPushNotifications, scheduleRentReminders, cancelRentReminders } from './notifications';
 import { planRentReminders } from './rentReminders';
-import { useSignIn, useSignUp } from '@clerk/expo/legacy';
-// Stores Clerk authentication tokens securely on the device
-import { tokenCache } from '@clerk/expo/token-cache';
 import { Feather } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useFonts, Outfit_500Medium, Outfit_600SemiBold, Outfit_700Bold } from '@expo-google-fonts/outfit';
 import { Manrope_400Regular, Manrope_500Medium, Manrope_600SemiBold, Manrope_700Bold } from '@expo-google-fonts/manrope';
-import { supabase, setSupabaseTokenGetter } from './supabase';
-import { clerkErrorMessage, missingFieldsMessage } from './clerkErrors';
+import { supabase } from './supabase';
+import { authErrorMessage } from './authErrors';
 import { supabaseErrorMessage, edgeFunctionErrorMessage } from './supabaseErrors';
-import { evaluatePassword, PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_BREACH_NOTE, STRENGTH_LABELS } from './passwordPolicy';
+import { evaluatePassword, PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH, STRENGTH_LABELS } from './passwordPolicy';
 import { LEGAL_DOCS, type LegalDocKind } from './legal';
 import { computeTotalOwed, computeOverdueMonths, paidMonthsAtOrAboveRent, getMonthsBack, getCurrentMonthStart, formatMonthLabel, HISTORY_MONTHS_LOOKBACK, type OwedBreakdown } from './rentBalance';
-
-const CLERK_PUBLISHABLE_KEY = process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY!;
 
 // Mirrors the same check in the dojah-verify Edge Function - checked here
 // too so a mistyped number is caught before a camera capture is even asked
@@ -165,7 +162,6 @@ function PasswordChecklist({ password }: { password: string }) {
       ) : null}
       <Text style={s.passwordHint}>
         {password.length > 0 ? `Strength: ${strengthLabel}. ` : ''}
-        {PASSWORD_BREACH_NOTE}
       </Text>
     </View>
   );
@@ -183,8 +179,12 @@ function Avatar({ label, colors, photoUrl }: { label: string; colors: [string, s
   );
 }
 
-type Screen = 'splash' | 'onboarding' | 'roleSelect' | 'emailSignUp' | 'emailSignIn' | 'emailVerify' | 'forgotPassword' | 'resetPassword' | 'completeProfile' | 'editProfile' | 'landlordDashboard' | 'editLandlordProfile' | 'requests' | 'withdraw' | 'tenantDashboard' | 'browseRooms' | 'browsePropertyRooms' | 'payment' | 'addProperty' | 'propertyDetail' | 'verifyIdentity' | 'legal';
+type Screen = 'splash' | 'onboarding' | 'roleSelect' | 'emailSignUp' | 'emailSignIn' | 'emailVerify' | 'forgotPassword' | 'resetPassword' | 'newPassword' | 'completeProfile' | 'editProfile' | 'landlordDashboard' | 'editLandlordProfile' | 'requests' | 'withdraw' | 'tenantDashboard' | 'browseRooms' | 'browsePropertyRooms' | 'payment' | 'addProperty' | 'propertyDetail' | 'verifyIdentity' | 'landlordVerify' | 'landlordReview' | 'adminReview' | 'legal';
+const OTP_LENGTH = 8;
+const emptyOtp = () => Array.from({ length: OTP_LENGTH }, () => '');
 type Role = 'landlord' | 'tenant' | null;
+type PickedFile = { uri: string; name: string; mimeType: string; bytes: ArrayBuffer };
+type AdminPending = { landlord_id: string; first_name: string | null; last_name: string | null; email: string | null; phone: string | null; submitted_at: string; ghana_card_number: string; card_front_path: string; card_back_path: string; selfie_path: string; document_path: string };
 
 const UNIT_TYPES = ['Single Room', 'Self-Contained', 'Studio', 'One Bedroom', 'Two Bedroom', 'Three Bedroom', 'Shop', 'Office'] as const;
 
@@ -209,7 +209,7 @@ type RoomRequest = {
   tenants: { first_name: string | null; last_name: string | null; phone: string | null; date_of_birth: string | null; occupation: string | null } | null;
 };
 type Payment = { id: number | string; room_id: number | string; tenant_id: number | string | null; amount: number; method: string; status: string; paid_for_month: string; paid_at: string | null; note: string | null; provider_transaction_id?: string | null };
-type Tenant = { id: number | string; clerk_user_id: string; first_name: string | null; last_name: string | null; phone: string | null; email?: string | null; room_id: number | string | null; date_of_birth: string | null; occupation: string | null; created_at?: string; room_assigned_at?: string | null };
+type Tenant = { id: number | string; user_id: string | null; first_name: string | null; last_name: string | null; phone: string | null; email?: string | null; room_id: number | string | null; date_of_birth: string | null; occupation: string | null; created_at?: string; room_assigned_at?: string | null };
 type Withdrawal = { id: string; landlord_id: string; amount: number; momo_number: string; status: string; requested_at: string; paid_at: string | null };
 
 // getCurrentMonthStart, getMonthsBack, HISTORY_MONTHS_LOOKBACK,
@@ -335,28 +335,16 @@ export default function App() {
   }
 
   return (
-    <ClerkProvider publishableKey={CLERK_PUBLISHABLE_KEY} tokenCache={tokenCache}>
+    <AuthProvider>
       <AppScreens />
-    </ClerkProvider>
+    </AuthProvider>
   );
 }
 
 function AppScreens() {
-  const { isLoaded: authLoaded, isSignedIn, signOut } = useAuth();
-  const { user } = useUser();
-  const { signIn, setActive } = useSignIn();
-  const { signUp } = useSignUp();
-  const { session } = useSession();
-
-  // Keeps the shared Supabase client's bearer token in sync with Clerk's
-  // current session, so every supabase-js call (across the whole file)
-  // carries the signed-in user's Clerk identity once Supabase is configured
-  // to trust it - see setSupabaseTokenGetter in supabase.ts for why this is
-  // a registered getter rather than passed as a prop everywhere.
-  useEffect(() => {
-    setSupabaseTokenGetter(session ? () => session.getToken() : null);
-    return () => setSupabaseTokenGetter(null);
-  }, [session]);
+  const { session, user, loading: authLoading, signOut } = useAuth();
+  const authLoaded = !authLoading;
+  const isSignedIn = !!session;
 
   // Identity verification (Dojah): Ghana Card lookup + selfie liveness +
   // face match, run server-side by the dojah-verify Edge Function. These
@@ -365,6 +353,25 @@ function AppScreens() {
   // can check them without a round trip.
   const [tenantKycStatus, setTenantKycStatus] = useState<string | null>(null);
   const [landlordKycStatus, setLandlordKycStatus] = useState<string | null>(null);
+  const tenantNeedsVerification = DOJAH_ENABLED && tenantKycStatus !== 'approved';
+  const landlordApproved = landlordKycStatus === 'approved';
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [landlordKycSubmittedAt, setLandlordKycSubmittedAt] = useState<string | null>(null);
+  const [landlordKycReason, setLandlordKycReason] = useState<string | null>(null);
+  const [lvCard, setLvCard] = useState('');
+  const [lvFront, setLvFront] = useState<PickedFile | null>(null);
+  const [lvBack, setLvBack] = useState<PickedFile | null>(null);
+  const [lvSelfie, setLvSelfie] = useState<PickedFile | null>(null);
+  const [lvDoc, setLvDoc] = useState<PickedFile | null>(null);
+  const [lvSubmitting, setLvSubmitting] = useState(false);
+  const [lvError, setLvError] = useState('');
+  const [adminQueue, setAdminQueue] = useState<AdminPending[]>([]);
+  const [adminLoading, setAdminLoading] = useState(true);
+  const [adminError, setAdminError] = useState('');
+  const [adminDocs, setAdminDocs] = useState<Record<string, { label: string; url: string }[]>>({});
+  const [adminBusyId, setAdminBusyId] = useState<string | null>(null);
+  const [adminRejectingId, setAdminRejectingId] = useState<string | null>(null);
+  const [adminReason, setAdminReason] = useState('');
 
   const [verifyRole, setVerifyRole] = useState<'tenant' | 'landlord' | null>(null);
   const [verifyCardNumber, setVerifyCardNumber] = useState('');
@@ -377,6 +384,7 @@ function AppScreens() {
   // Navigated to instead of the gated action (paying rent, listing a room)
   // whenever the relevant profile isn't kyc_status 'approved' yet.
   const startVerification = (role: 'tenant' | 'landlord') => {
+    if (!DOJAH_ENABLED) return;
     setVerifyRole(role);
     setVerifyCardNumber('');
     setVerifyIdPhoto(null);
@@ -481,7 +489,7 @@ function AppScreens() {
   );
   const [role, setRole] = useState<Role>(null);
   const [phone, setPhone] = useState('');
-  const [otp, setOtp] = useState(['', '', '', '', '', '']);
+  const [otp, setOtp] = useState<string[]>(emptyOtp());
   const inputs = useRef<Array<TextInput | null>>([]);
 
   const [email, setEmail] = useState('');
@@ -500,6 +508,7 @@ function AppScreens() {
   }, []);
 
   const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [resettingPassword, setResettingPassword] = useState(false);
   const [authError, setAuthError] = useState('');
   useEffect(() => {
     if (authLoaded) return;
@@ -651,46 +660,57 @@ function AppScreens() {
     .reduce((sum, w) => sum + w.amount, 0);
   const availableBalance = Math.max(0, Math.round((totalEarnedAfterFee - reservedWithdrawals) * 100) / 100);
 
-// Resolves the signed-in Clerk user to a landlords/tenants row and routes to
-// the right dashboard, creating that row on first sign-up.
   useEffect(() => {
-    if (!authLoaded) return;
+    if (!authLoaded || resettingPassword) return;
     if (!isSignedIn || !user) {
-      if (onboardingSeen === null) return; // still checking AsyncStorage
-      // Only redirect out of 'splash' (first load) or an authenticated-only
-      // screen (e.g. a sign-out); never interrupt a screen the user is
-      // actively navigating through pre-auth — this effect re-runs on every
-      // `role` change (picking Landlord/Tenant), and without this guard it
-      // used to bounce straight back to roleSelect mid-flow.
+      if (onboardingSeen === null) return;
       const preAuthScreens: Screen[] = ['onboarding', 'roleSelect', 'emailSignUp', 'emailSignIn', 'emailVerify', 'forgotPassword', 'resetPassword', 'legal'];
       setScreen(prev => (preAuthScreens.includes(prev) ? prev : onboardingSeen ? 'roleSelect' : 'onboarding'));
       return;
     }
     let cancelled = false;
     (async () => {
-      const clerkId = user.id;
-      const newEmail = user.primaryEmailAddress?.emailAddress ?? '';
+      const userId = user.id;
+      const userEmail = user.email ?? '';
+
+      const { data: profile, error: profileError } = await supabase.from('profiles').select('role').eq('id', userId).maybeSingle();
+      if (cancelled) return;
+      if (profileError) console.error(profileError);
+      if (profile?.role === 'admin') {
+        setIsAdmin(true);
+        setScreen('adminReview');
+        return;
+      }
+      setIsAdmin(false);
+
+      const metaRole = user.user_metadata?.role;
+      const profileRole = profile?.role === 'landlord' || profile?.role === 'tenant' ? profile.role : null;
+      const effectiveRole: 'landlord' | 'tenant' | null = profileRole ?? role ?? (metaRole === 'landlord' || metaRole === 'tenant' ? metaRole : null);
 
       const tryLandlord = async () => {
         const { data: landlordRow, error } = await supabase
-          .from('landlords').select('id, first_name, last_name, photo_url, kyc_status').eq('clerk_user_id', clerkId).maybeSingle();
+          .from('landlords')
+          .select('id, first_name, last_name, photo_url, kyc_status, kyc_submitted_at, kyc_rejection_reason')
+          .eq('user_id', userId)
+          .maybeSingle();
         if (cancelled) return true;
         if (error) console.error(error);
-        if (landlordRow) {
-          setLandlordId(landlordRow.id);
-          setLandlordName(formatFullName(landlordRow.first_name, landlordRow.last_name));
-          setLandlordPhotoUrl(landlordRow.photo_url ?? null);
-          setLandlordKycStatus(landlordRow.kyc_status ?? null);
-          setRole('landlord');
-          setScreen('landlordDashboard');
-          return true;
-        }
-        return false;
+        if (!landlordRow) return false;
+        const status = landlordRow.kyc_status ?? 'not_submitted';
+        setLandlordId(landlordRow.id);
+        setLandlordName(formatFullName(landlordRow.first_name, landlordRow.last_name));
+        setLandlordPhotoUrl(landlordRow.photo_url ?? null);
+        setLandlordKycStatus(status);
+        setLandlordKycSubmittedAt(landlordRow.kyc_submitted_at ?? null);
+        setLandlordKycReason(landlordRow.kyc_rejection_reason ?? null);
+        setRole('landlord');
+        setScreen(status === 'not_submitted' || status === 'rejected' ? 'landlordVerify' : 'landlordDashboard');
+        return true;
       };
 
       const tryTenant = async () => {
         const { data: tenantRow, error } = await supabase
-          .from('tenants').select('id, first_name, last_name, phone, room_id, kyc_status').eq('clerk_user_id', clerkId).maybeSingle();
+          .from('tenants').select('id, first_name, last_name, phone, room_id, kyc_status').eq('user_id', userId).maybeSingle();
         if (cancelled) return true;
         if (error) console.error(error);
         if (tenantRow) {
@@ -706,129 +726,38 @@ function AppScreens() {
         return false;
       };
 
-      // Re-links an existing profile to a new Clerk user id by matching on
-      // phone/email instead of clerk_user_id — covers a returning user whose
-      // Clerk account was recreated (e.g. the dev->production instance
-      // switch, where every user gets a brand new id). Called only after an
-      // exact clerk_user_id match already failed, so any row found here is
-      // by definition orphaned relative to this signed-in identity. Only
-      // relinks when exactly one profile matches; an ambiguous match falls
-      // through to "new user" rather than risk attaching someone's real
-      // payment history to the wrong account.
-      const tryRelinkLandlord = async () => {
-        if (!newEmail) return false;
-        const orFilters = `email.eq.${newEmail}`;
-        const { data: candidates, error } = await supabase
-          .from('landlords')
-          .select('id, first_name, last_name, photo_url, kyc_status')
-          .or(orFilters)
-          .limit(2);
-        if (cancelled) return true;
-        if (error) console.error(error);
-        if (candidates && candidates.length === 1) {
-          const match = candidates[0];
-          const { error: relinkError } = await supabase
-            .from('landlords')
-            .update({ clerk_user_id: clerkId, email: newEmail || null })
-            .eq('id', match.id);
-          if (relinkError) { console.error(relinkError); return false; }
-          setLandlordId(match.id);
-          setLandlordName(formatFullName(match.first_name, match.last_name));
-          setLandlordPhotoUrl(match.photo_url ?? null);
-          setLandlordKycStatus(match.kyc_status ?? null);
-          setRole('landlord');
-          setScreen('landlordDashboard');
-          return true;
-        }
-        if (candidates && candidates.length > 1) {
-          console.warn('tryRelinkLandlord: ambiguous match on phone/email, skipping auto-relink', { newEmail });
-        }
-        return false;
-      };
-
-      const tryRelinkTenant = async () => {
-        if (!newEmail) return false;
-        const orFilters = `email.eq.${newEmail}`;
-        const { data: candidates, error } = await supabase
-          .from('tenants')
-          .select('id, first_name, last_name, phone, room_id, kyc_status')
-          .or(orFilters)
-          .limit(2);
-        if (cancelled) return true;
-        if (error) console.error(error);
-        if (candidates && candidates.length === 1) {
-          const match = candidates[0];
-          const { error: relinkError } = await supabase
-            .from('tenants')
-            .update({ clerk_user_id: clerkId, email: newEmail || null })
-            .eq('id', match.id);
-          if (relinkError) { console.error(relinkError); return false; }
-          setTenantProfileId(match.id);
-          setTenantName(formatFullName(match.first_name, match.last_name));
-          setTenantPhone(match.phone ?? '');
-          setTenantRoomId(match.room_id ? String(match.room_id) : null);
-          setTenantKycStatus(match.kyc_status ?? null);
-          setRole('tenant');
-          setScreen('tenantDashboard');
-          return true;
-        }
-        if (candidates && candidates.length > 1) {
-          console.warn('tryRelinkTenant: ambiguous match on phone/email, skipping auto-relink', { newEmail });
-        }
-        return false;
-      };
-
       const createLandlordProfile = async () => {
         const { data: created, error: createErr } = await supabase
           .from('landlords')
-          .insert({ clerk_user_id: clerkId, first_name: 'New User', phone: '', email: newEmail || null })
+          .insert({ user_id: userId, first_name: 'New User', phone: '', email: userEmail || null })
           .select('id')
           .single();
         if (cancelled) return;
         if (createErr || !created) {
+          if (await tryLandlord()) return;
           setAuthError(`Signed in, but couldn't create your landlord profile: ${supabaseErrorMessage(createErr, 'unknown error')}`);
           return;
         }
         setLandlordId(created.id);
         setLandlordName('New User');
-        setScreen('landlordDashboard');
+        setLandlordKycStatus('not_submitted');
+        setScreen('landlordVerify');
       };
 
-      // The role the user picked on the role-select screen (if any) takes
-      // priority — the same phone number can hold both a landlord and a
-      // tenant profile, so we must not just check landlords first blindly.
-      if (role === 'landlord') {
+      if (effectiveRole === 'landlord') {
         if (await tryLandlord()) return;
-        if (await tryRelinkLandlord()) return;
         await createLandlordProfile();
         return;
       }
-      if (role === 'tenant') {
+      if (effectiveRole === 'tenant') {
         if (await tryTenant()) return;
-        if (await tryRelinkTenant()) return;
-        // New tenant: collect name/date of birth/occupation before creating
-        // the profile, instead of silently defaulting to "New User".
-        setScreen('completeProfile');
-        return;
-      }
-
-      // No role chosen this session (e.g. app reopened with an existing
-      // session) — check both, and fall back to role-select if neither exists.
-      if (await tryLandlord()) return;
-      if (await tryTenant()) return;
-      if (await tryRelinkLandlord()) return;
-      if (await tryRelinkTenant()) return;
-      const savedRole = user.unsafeMetadata?.role;
-      if (savedRole === 'landlord') {
-        setRole('landlord');
-        await createLandlordProfile();
-        return;
-      }
-      if (savedRole === 'tenant') {
         setRole('tenant');
         setScreen('completeProfile');
         return;
       }
+
+      if (await tryLandlord()) return;
+      if (await tryTenant()) return;
       setScreen('roleSelect');
     })().catch(err => {
       if (cancelled) return;
@@ -837,7 +766,187 @@ function AppScreens() {
     });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authLoaded, isSignedIn, user?.id, role, onboardingSeen]);
+  }, [authLoaded, resettingPassword, isSignedIn, user?.id, role, onboardingSeen]);
+
+  const photoToFile = async (uri: string, label: string): Promise<PickedFile> => {
+    const manipulated = await manipulateAsync(uri, [], { compress: 0.8, format: SaveFormat.JPEG, base64: true });
+    if (!manipulated.base64) throw new Error('Could not process the photo. Please try again.');
+    return { uri: manipulated.uri, name: `${label}.jpg`, mimeType: 'image/jpeg', bytes: decodeBase64(manipulated.base64) };
+  };
+
+  const pickVerificationPhoto = async (kind: 'front' | 'back' | 'selfie') => {
+    setLvError('');
+    try {
+      let result: ImagePicker.ImagePickerResult;
+      if (kind === 'selfie') {
+        const permission = await ImagePicker.requestCameraPermissionsAsync();
+        if (!permission.granted) throw new Error('Camera permission is required to take your selfie.');
+        result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.8, cameraType: ImagePicker.CameraType.front });
+      } else {
+        result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.8 });
+      }
+      if (result.canceled || !result.assets[0]) return;
+      const file = await photoToFile(result.assets[0].uri, kind);
+      if (kind === 'front') setLvFront(file);
+      else if (kind === 'back') setLvBack(file);
+      else setLvSelfie(file);
+    } catch (err) {
+      setLvError((err as Error).message);
+    }
+  };
+
+  const pickVerificationDocument = async () => {
+    setLvError('');
+    try {
+      const result = await DocumentPicker.getDocumentAsync({ type: ['image/*', 'application/pdf'], copyToCacheDirectory: true });
+      if (result.canceled || !result.assets[0]) return;
+      const asset = result.assets[0];
+      if (asset.size && asset.size > 10 * 1024 * 1024) throw new Error('That file is larger than 10 MB.');
+      const isPdf = asset.mimeType === 'application/pdf' || asset.name.toLowerCase().endsWith('.pdf');
+      const isImage = !!asset.mimeType && asset.mimeType.startsWith('image/');
+      if (isPdf) {
+        const bytes = await (await fetch(asset.uri)).arrayBuffer();
+        setLvDoc({ uri: asset.uri, name: asset.name, mimeType: 'application/pdf', bytes });
+        return;
+      }
+      if (!isImage) throw new Error('Choose a photo or a PDF.');
+      setLvDoc(await photoToFile(asset.uri, 'document'));
+    } catch (err) {
+      setLvError((err as Error).message);
+    }
+  };
+
+  const submitLandlordVerification = async () => {
+    if (!user || !lvFront || !lvBack || !lvSelfie || !lvDoc) return;
+    const card = lvCard.trim().toUpperCase();
+    if (!GHANA_CARD_NUMBER_PATTERN.test(card)) {
+      setLvError('Enter a valid Ghana Card number, e.g. GHA-123456789-0.');
+      return;
+    }
+    setLvSubmitting(true);
+    setLvError('');
+    const stamp = Date.now();
+    const upload = async (label: string, file: PickedFile) => {
+      const path = `${user.id}/${stamp}-${label}.${file.mimeType === 'application/pdf' ? 'pdf' : 'jpg'}`;
+      const { error } = await supabase.storage.from('kyc-documents').upload(path, file.bytes, { contentType: file.mimeType, upsert: false });
+      if (error) throw error;
+      return path;
+    };
+    let paths: { cardFrontPath: string; cardBackPath: string; selfiePath: string; documentPath: string };
+    try {
+      paths = {
+        cardFrontPath: await upload('card-front', lvFront),
+        cardBackPath: await upload('card-back', lvBack),
+        selfiePath: await upload('selfie', lvSelfie),
+        documentPath: await upload('document', lvDoc),
+      };
+    } catch (err) {
+      setLvSubmitting(false);
+      setLvError(supabaseErrorMessage(err, 'Could not upload your documents. Please try again.'));
+      return;
+    }
+    const { data, error } = await supabase.functions.invoke('submit-verification', {
+      body: { ghanaCardNumber: card, ...paths },
+    });
+    setLvSubmitting(false);
+    if (error || !data?.submittedAt) {
+      setLvError(error ? await edgeFunctionErrorMessage(error, 'Could not submit your verification. Please try again.') : 'Could not submit your verification. Please try again.');
+      return;
+    }
+    setLandlordKycStatus('pending');
+    setLandlordKycSubmittedAt(data.submittedAt);
+    setLandlordKycReason(null);
+    setLvCard('');
+    setLvFront(null);
+    setLvBack(null);
+    setLvSelfie(null);
+    setLvDoc(null);
+    setScreen('landlordReview');
+  };
+
+  useEffect(() => {
+    if (!user || !landlordId) return;
+    if (screen !== 'landlordDashboard' && screen !== 'landlordReview' && screen !== 'withdraw') return;
+    let cancelled = false;
+    supabase
+      .from('landlords')
+      .select('kyc_status, kyc_submitted_at, kyc_rejection_reason')
+      .eq('id', landlordId)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (cancelled || !data) return;
+        setLandlordKycStatus(data.kyc_status ?? 'not_submitted');
+        setLandlordKycSubmittedAt(data.kyc_submitted_at ?? null);
+        setLandlordKycReason(data.kyc_rejection_reason ?? null);
+      });
+    return () => { cancelled = true; };
+  }, [screen, landlordId, user]);
+
+  const loadAdminQueue = async () => {
+    setAdminLoading(true);
+    setAdminError('');
+    const { data, error } = await supabase.rpc('admin_list_pending_landlords');
+    setAdminLoading(false);
+    if (error) {
+      setAdminError(supabaseErrorMessage(error, 'Could not load the review queue.'));
+      return;
+    }
+    setAdminQueue((data as AdminPending[]) ?? []);
+  };
+
+  useEffect(() => {
+    if (screen !== 'adminReview' || !isAdmin) return;
+    let cancelled = false;
+    supabase.rpc('admin_list_pending_landlords').then(({ data, error }) => {
+      if (cancelled) return;
+      setAdminLoading(false);
+      if (error) {
+        setAdminError(supabaseErrorMessage(error, 'Could not load the review queue.'));
+        return;
+      }
+      setAdminQueue((data as AdminPending[]) ?? []);
+    });
+    return () => { cancelled = true; };
+  }, [screen, isAdmin]);
+
+  const viewAdminDocuments = async (item: AdminPending) => {
+    setAdminError('');
+    const entries: [string, string][] = [
+      ['Ghana Card front', item.card_front_path],
+      ['Ghana Card back', item.card_back_path],
+      ['Selfie', item.selfie_path],
+      ['Proof of ownership / authority to let', item.document_path],
+    ];
+    const { data, error } = await supabase.storage.from('kyc-documents').createSignedUrls(entries.map(e => e[1]), 300);
+    if (error || !data) {
+      setAdminError(supabaseErrorMessage(error, 'Could not open the documents.'));
+      return;
+    }
+    const links = data
+      .map((d, i) => ({ label: entries[i][0], url: d.signedUrl ?? '' }))
+      .filter(l => l.url);
+    setAdminDocs(prev => ({ ...prev, [item.landlord_id]: links }));
+  };
+
+  const reviewLandlord = async (landlordIdToReview: string, decision: 'approved' | 'rejected') => {
+    if (decision === 'rejected' && !adminReason.trim()) {
+      setAdminError('Enter a reason for the rejection.');
+      return;
+    }
+    setAdminBusyId(landlordIdToReview);
+    setAdminError('');
+    const { error } = await supabase.functions.invoke('review-landlord', {
+      body: { landlordId: landlordIdToReview, decision, reason: adminReason.trim() },
+    });
+    setAdminBusyId(null);
+    if (error) {
+      setAdminError(await edgeFunctionErrorMessage(error, 'Could not save the decision. Please try again.'));
+      return;
+    }
+    setAdminQueue(prev => prev.filter(x => x.landlord_id !== landlordIdToReview));
+    setAdminRejectingId(null);
+    setAdminReason('');
+  };
 
   const handleFinishOnboarding = async () => {
     await AsyncStorage.setItem('onboarding_seen', 'true');
@@ -858,21 +967,25 @@ function AppScreens() {
     setEmailAlreadyRegistered(false);
     if (!email.trim() || !password) return setEmailError('Enter your email and password.');
     if (!evaluatePassword(password).isValid) return setEmailError('Choose a password that meets all the requirements below.');
-    if (!signUp) return setEmailError('Sign-up is not available right now. Please refresh and try again.');
     setAuthSubmitting(true);
     try {
-      const created = await signUp.create({ emailAddress: email.trim(), password, unsafeMetadata: role ? { role } : {} });
-      const stillMissing = created.missingFields.filter(f => f !== 'email_address' && f !== 'password');
-      if (stillMissing.length > 0) {
-        setEmailError(missingFieldsMessage(stillMissing));
+      const { data, error } = await supabase.auth.signUp({
+        email: email.trim(),
+        password,
+        options: { data: role ? { role } : {} },
+      });
+      if (error) throw error;
+      if (data.user && (data.user.identities?.length ?? 0) === 0) {
+        setEmailError('An account with that email already exists.');
+        setEmailAlreadyRegistered(true);
         return;
       }
-      await signUp.prepareEmailAddressVerification({ strategy: 'email_code' });
-      setOtp(['', '', '', '', '', '']);
+      if (data.session) return;
+      setOtp(emptyOtp());
       setAuthError('');
       setScreen('emailVerify');
     } catch (err: any) {
-      const info = clerkErrorMessage(err, 'Sign up failed. Please try again.');
+      const info = authErrorMessage(err, 'Sign up failed. Please try again.');
       setEmailError(info.message);
       setEmailAlreadyRegistered(info.isEmailAlreadyRegistered);
     } finally {
@@ -881,38 +994,24 @@ function AppScreens() {
   };
 
   const handleResendEmailCode = async () => {
-    if (!signUp) return;
     setAuthError('');
     try {
-      await signUp.prepareEmailAddressVerification({ strategy: 'email_code' });
-      setOtp(['', '', '', '', '', '']);
+      const { error } = await supabase.auth.resend({ type: 'signup', email: email.trim() });
+      if (error) throw error;
+      setOtp(emptyOtp());
     } catch (err: any) {
-      setAuthError(clerkErrorMessage(err, 'Could not resend the code. Please try again.').message);
+      setAuthError(authErrorMessage(err, 'Could not resend the code. Please try again.').message);
     }
   };
 
   const handleVerifyEmailCode = async () => {
-    if (!signUp || !setActive) return;
     setAuthError('');
     setAuthSubmitting(true);
     try {
-      const result = await signUp.attemptEmailAddressVerification({ code: otp.join('') });
-      if (result.status === 'complete') {
-        await setActive({ session: result.createdSessionId });
-        return;
-      }
-      if (result.status === 'missing_requirements') {
-        setAuthError(missingFieldsMessage(result.missingFields));
-        return;
-      }
-      if ((result.status as string) === 'needs_second_factor') {
-        setAuthError('This account needs an extra verification step that the app does not support yet.');
-        return;
-      }
-      setAuthError('This sign-up could not be completed. Please start again.');
-      setScreen('emailSignUp');
+      const { error } = await supabase.auth.verifyOtp({ email: email.trim(), token: otp.join(''), type: 'signup' });
+      if (error) throw error;
     } catch (err: any) {
-      setAuthError(clerkErrorMessage(err, 'Verification failed. Please try again.').message);
+      setAuthError(authErrorMessage(err, 'Verification failed. Please try again.').message);
     } finally {
       setAuthSubmitting(false);
     }
@@ -921,25 +1020,22 @@ function AppScreens() {
   const handleEmailSignIn = async () => {
     setEmailError('');
     if (!email.trim() || !password) return setEmailError('Enter your email and password.');
-    if (!signIn || !setActive) return setEmailError('Sign-in is not available right now. Please refresh and try again.');
     setAuthSubmitting(true);
     try {
-      const result = await signIn.create({ identifier: email.trim(), password });
-      if (result.status === 'complete' && result.createdSessionId) {
-        await setActive({ session: result.createdSessionId });
-        return;
-      }
-      if (result.status === 'needs_second_factor') {
-        setEmailError('This account needs an extra verification step that the app does not support yet.');
-        return;
-      }
-      if (result.status === 'needs_new_password') {
-        setEmailError('Your password needs to be reset before you can sign in.');
-        return;
-      }
-      setEmailError('Sign in could not be completed. Please try again or reset your password.');
+      const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+      if (error) throw error;
     } catch (err: any) {
-      setEmailError(clerkErrorMessage(err, 'Sign in failed. Check your email and password.').message);
+      const info = authErrorMessage(err, 'Sign in failed. Check your email and password.');
+      if (info.needsEmailConfirmation) {
+        const { error: resendError } = await supabase.auth.resend({ type: 'signup', email: email.trim() });
+        if (!resendError) {
+          setOtp(emptyOtp());
+          setAuthError('');
+          setScreen('emailVerify');
+          return;
+        }
+      }
+      setEmailError(info.message);
     } finally {
       setAuthSubmitting(false);
     }
@@ -948,48 +1044,58 @@ function AppScreens() {
   const handleForgotPassword = async () => {
     setEmailError('');
     if (!email.trim()) return setEmailError('Enter your email address.');
-    if (!signIn) return setEmailError('Password reset is not available right now. Please refresh and try again.');
     setAuthSubmitting(true);
     try {
-      await signIn.create({ strategy: 'reset_password_email_code', identifier: email.trim() });
-      setOtp(['', '', '', '', '', '']);
+      const { error } = await supabase.auth.resetPasswordForEmail(email.trim());
+      if (error) throw error;
+      setOtp(emptyOtp());
       setPassword('');
       setScreen('resetPassword');
     } catch (err: any) {
-      setEmailError(clerkErrorMessage(err, 'Could not send the reset code. Please try again.').message);
+      setEmailError(authErrorMessage(err, 'Could not send the reset code. Please try again.').message);
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleVerifyResetCode = async () => {
+    setEmailError('');
+    setAuthSubmitting(true);
+    setResettingPassword(true);
+    try {
+      const { error } = await supabase.auth.verifyOtp({ email: email.trim(), token: otp.join(''), type: 'recovery' });
+      if (error) throw error;
+      setPassword('');
+      setScreen('newPassword');
+    } catch (err: any) {
+      setResettingPassword(false);
+      setEmailError(authErrorMessage(err, 'That code is incorrect or has expired. Request a new one and try again.').message);
     } finally {
       setAuthSubmitting(false);
     }
   };
 
   const handleResetPassword = async () => {
-    if (!signIn || !setActive) return;
     setEmailError('');
     if (!evaluatePassword(password).isValid) return setEmailError('Choose a password that meets all the requirements below.');
     setAuthSubmitting(true);
     try {
-      const attempt = await signIn.attemptFirstFactor({ strategy: 'reset_password_email_code', code: otp.join('') });
-      if (attempt.status === 'needs_new_password') {
-        const done = await signIn.resetPassword({ password });
-        if (done.status === 'complete' && done.createdSessionId) {
-          await setActive({ session: done.createdSessionId });
-          return;
-        }
-        setEmailError('');
-        setPassword('');
-        setScreen('emailSignIn');
-        return;
-      }
-      if (attempt.status === 'complete' && attempt.createdSessionId) {
-        await setActive({ session: attempt.createdSessionId });
-        return;
-      }
-      setEmailError('The password could not be reset. Please request a new code.');
+      const { error } = await supabase.auth.updateUser({ password });
+      if (error) throw error;
+      setResettingPassword(false);
     } catch (err: any) {
-      setEmailError(clerkErrorMessage(err, 'Could not reset your password. Please try again.').message);
+      setEmailError(authErrorMessage(err, 'Could not reset your password. Please try again.').message);
     } finally {
       setAuthSubmitting(false);
     }
+  };
+
+  const cancelPasswordReset = async () => {
+    await supabase.auth.signOut().catch(() => undefined);
+    setResettingPassword(false);
+    setPassword('');
+    setEmailError('');
+    setScreen('emailSignIn');
   };
 
   const handleCompleteProfile = async () => {
@@ -1003,11 +1109,11 @@ function AppScreens() {
     if (!isOptionalPhoneValid(phone)) return setCompleteProfileError(PHONE_INVALID_MESSAGE);
     setCompleteProfileSaving(true);
     const newPhone = storedPhone(phone);
-    const newEmail = user.primaryEmailAddress?.emailAddress ?? '';
+    const newEmail = user.email ?? '';
     const { data: created, error } = await supabase
       .from('tenants')
       .insert({
-        clerk_user_id: user.id,
+        user_id: user.id,
         first_name: newTenantFirstName.trim(),
         last_name: newTenantLastName.trim(),
         phone: newPhone,
@@ -1107,6 +1213,12 @@ function AppScreens() {
     setLandlordName('');
     setLandlordPhotoUrl(null);
     setLandlordKycStatus(null);
+    setLandlordKycSubmittedAt(null);
+    setLandlordKycReason(null);
+    setIsAdmin(false);
+    setAdminQueue([]);
+    setAdminDocs({});
+    setAdminLoading(true);
     setTenantProfileId(null);
     setTenantName('');
     setTenantPhone('');
@@ -1125,7 +1237,7 @@ function AppScreens() {
     setPassword('');
     setAuthError('');
     setEmailError('');
-    setOtp(['', '', '', '', '', '']);
+    setOtp(emptyOtp());
     setScreen('roleSelect');
   };
 
@@ -1541,10 +1653,6 @@ function AppScreens() {
     // just avoids creating an orphaned property (with no rooms, since the
     // insert below would be the one RLS actually blocks) and gives a
     // message that says what to do next instead of a generic RLS denial.
-    if (landlordKycStatus !== 'approved') {
-      setAddPropertyError('Please verify your identity before listing a room.');
-      return;
-    }
     setAddPropertySaving(true);
     const { data: propertyData, error: propError } = await supabase
       .from('properties')
@@ -1768,6 +1876,10 @@ function AppScreens() {
 
   const handleRequestWithdrawal = async () => {
     if (!landlordId) return;
+    if (!landlordApproved) {
+      setWithdrawError('Withdrawals unlock once your account is approved.');
+      return;
+    }
     const amount = parseFloat(withdrawAmount);
     if (!(amount > 0)) {
       setWithdrawError('Enter an amount to withdraw.');
@@ -1949,10 +2061,6 @@ function AppScreens() {
   const handleAddRoom = async () => {
     if (!selectedPropertyId) return;
     setEditPropertyError('');
-    if (landlordKycStatus !== 'approved') {
-      setEditPropertyError('Please verify your identity before listing a room.');
-      return;
-    }
     setAddingRoom(true);
     const { error } = await supabase.from('rooms').insert({
       property_id: selectedPropertyId,
@@ -2001,13 +2109,13 @@ function AppScreens() {
     if (digits.length > 1) {
       const newOtp = [...otp];
       let lastFilled = index;
-      for (let i = 0; i < digits.length && index + i < 6; i++) {
+      for (let i = 0; i < digits.length && index + i < OTP_LENGTH; i++) {
         newOtp[index + i] = digits[i];
         lastFilled = index + i;
       }
       setOtp(newOtp);
-      if (lastFilled >= 5) {
-        inputs.current[5]?.blur();
+      if (lastFilled >= OTP_LENGTH - 1) {
+        inputs.current[OTP_LENGTH - 1]?.blur();
       } else {
         inputs.current[lastFilled + 1]?.focus();
       }
@@ -2016,7 +2124,7 @@ function AppScreens() {
     const newOtp = [...otp];
     newOtp[index] = digits;
     setOtp(newOtp);
-    if (digits && index < 5) inputs.current[index + 1]?.focus();
+    if (digits && index < OTP_LENGTH - 1) inputs.current[index + 1]?.focus();
   };
 
   // Backspace on an already-empty box moves focus to the previous box so
@@ -2139,7 +2247,6 @@ function AppScreens() {
           />
         </View>
         <PasswordChecklist password={password} />
-        <View nativeID="clerk-captcha" />
         {emailError ? <Text style={s.errorText}>{emailError}</Text> : null}
         {emailAlreadyRegistered ? (
           <TouchableOpacity onPress={() => { setEmailError(''); setEmailAlreadyRegistered(false); setScreen('emailSignIn'); }}>
@@ -2206,7 +2313,6 @@ function AppScreens() {
             onToggleVisible={() => setShowPassword(v => !v)}
           />
         </View>
-        <View nativeID="clerk-captcha" />
         {emailError ? <Text style={s.errorText}>{emailError}</Text> : null}
         <TouchableOpacity
           style={[s.button, (!email.trim() || !password || authSubmitting) && s.buttonDisabled]}
@@ -2234,7 +2340,7 @@ function AppScreens() {
           <Feather name="chevron-left" size={18} color={COLORS.text} />
         </TouchableOpacity>
         <Text style={s.heading}>Verify Your Email</Text>
-        <Text style={s.subtitle}>We sent a 6-digit code to{'\n'}{email}</Text>
+        <Text style={s.subtitle}>We sent an 8-digit code to{'\n'}{email}</Text>
         <View style={s.otpRow}>
           {otp.map((digit, index) => (
             <TextInput
@@ -2271,12 +2377,11 @@ function AppScreens() {
           <Feather name="chevron-left" size={18} color={COLORS.text} />
         </TouchableOpacity>
         <Text style={s.heading}>Reset your password</Text>
-        <Text style={s.subtitle}>Enter your email and we’ll send you a 6-digit code</Text>
+        <Text style={s.subtitle}>Enter your email and we’ll send you an 8-digit code</Text>
         <View style={s.inputContainer}>
           <Text style={s.inputLabel}>Email Address</Text>
           <TextInput style={s.input} placeholder="your@email.com" placeholderTextColor={COLORS.textMuted} keyboardType="email-address" autoCapitalize="none" autoCorrect={false} value={email} onChangeText={setEmail} />
         </View>
-        <View nativeID="clerk-captcha" />
         {emailError ? <Text style={s.errorText}>{emailError}</Text> : null}
         <TouchableOpacity
           style={[s.button, (!email.trim() || authSubmitting) && s.buttonDisabled]}
@@ -2293,11 +2398,11 @@ function AppScreens() {
     const otpComplete = otp.every(d => d !== '');
     return (
       <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        <TouchableOpacity style={s.back} onPress={() => setScreen('forgotPassword')}>
+        <TouchableOpacity style={s.back} onPress={() => { setEmailError(''); setScreen('forgotPassword'); }}>
           <Feather name="chevron-left" size={18} color={COLORS.text} />
         </TouchableOpacity>
-        <Text style={s.heading}>Choose a new password</Text>
-        <Text style={s.subtitle}>We sent a 6-digit code to{'\n'}{email}</Text>
+        <Text style={s.heading}>Enter the code</Text>
+        <Text style={s.subtitle}>We sent an 8-digit code to{'\n'}{email}</Text>
         <View style={s.otpRow}>
           {otp.map((digit, index) => (
             <TextInput
@@ -2314,6 +2419,27 @@ function AppScreens() {
             />
           ))}
         </View>
+        {emailError ? <Text style={s.errorText}>{emailError}</Text> : null}
+        <TouchableOpacity
+          style={[s.button, (!otpComplete || authSubmitting) && s.buttonDisabled]}
+          disabled={!otpComplete || authSubmitting}
+          onPress={handleVerifyResetCode}
+        >
+          <Text style={s.buttonText}>{authSubmitting ? 'Verifying…' : 'Verify Code →'}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={handleForgotPassword}><Text style={s.resend}>Didn’t receive it? Resend code</Text></TouchableOpacity>
+      </KeyboardAvoidingView>
+    );
+  }
+
+  if (screen === 'newPassword') {
+    return (
+      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <TouchableOpacity style={s.back} onPress={cancelPasswordReset}>
+          <Feather name="chevron-left" size={18} color={COLORS.text} />
+        </TouchableOpacity>
+        <Text style={s.heading}>Choose a new password</Text>
+        <Text style={s.subtitle}>Your code was accepted. Set a new password for your account.</Text>
         <View style={s.inputContainer}>
           <Text style={s.inputLabel}>New Password</Text>
           <PasswordInput
@@ -2327,13 +2453,12 @@ function AppScreens() {
         <PasswordChecklist password={password} />
         {emailError ? <Text style={s.errorText}>{emailError}</Text> : null}
         <TouchableOpacity
-          style={[s.button, (!otpComplete || !evaluatePassword(password).isValid || authSubmitting) && s.buttonDisabled]}
-          disabled={!otpComplete || !evaluatePassword(password).isValid || authSubmitting}
+          style={[s.button, (!evaluatePassword(password).isValid || authSubmitting) && s.buttonDisabled]}
+          disabled={!evaluatePassword(password).isValid || authSubmitting}
           onPress={handleResetPassword}
         >
           <Text style={s.buttonText}>{authSubmitting ? 'Saving…' : 'Reset Password →'}</Text>
         </TouchableOpacity>
-        <TouchableOpacity onPress={handleForgotPassword}><Text style={s.resend}>Didn’t receive it? Resend code</Text></TouchableOpacity>
       </KeyboardAvoidingView>
     );
   }
@@ -2484,16 +2609,22 @@ function AppScreens() {
           </LinearGradient>
         </View>
 
-        {landlordKycStatus !== 'approved' ? (
+        {!landlordApproved ? (
           <TouchableOpacity
             style={{ flexDirection: 'row', alignItems: 'center', marginHorizontal: 16, marginBottom: 20, backgroundColor: 'rgba(242,184,75,0.12)', borderWidth: 1, borderColor: 'rgba(242,184,75,0.4)', borderRadius: 18, padding: 16, gap: 12 }}
-            onPress={() => startVerification('landlord')}
+            onPress={() => setScreen(landlordKycStatus === 'pending' ? 'landlordReview' : 'landlordVerify')}
           >
-            <Feather name="shield" size={20} color={COLORS.amber} />
+            <Feather name={landlordKycStatus === 'pending' ? 'clock' : 'shield'} size={20} color={COLORS.amber} />
             <View style={{ flex: 1 }}>
-              <Text style={{ color: COLORS.text, fontFamily: FONT_DISPLAY, fontSize: 14 }}>Verify your identity</Text>
+              <Text style={{ color: COLORS.text, fontFamily: FONT_DISPLAY, fontSize: 14 }}>
+                {landlordKycStatus === 'pending' ? 'Account under review' : landlordKycStatus === 'rejected' ? 'Verification rejected' : 'Verify your account'}
+              </Text>
               <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY_REGULAR, fontSize: 12, marginTop: 2 }}>
-                {landlordKycStatus === 'rejected' ? 'Verification failed — tap to try again' : 'Required before you can list a room'}
+                {landlordKycStatus === 'pending'
+                  ? 'Your listings stay hidden from tenants until you are approved'
+                  : landlordKycStatus === 'rejected'
+                    ? 'Tap to see why and submit again'
+                    : 'Required before tenants can see your listings or pay you'}
               </Text>
             </View>
             <Feather name="chevron-right" size={17} color={COLORS.textMuted} />
@@ -2587,7 +2718,7 @@ function AppScreens() {
             );
           })
         )}
-        <TouchableOpacity style={s.addButton} onPress={() => landlordKycStatus === 'approved' ? setScreen('addProperty') : startVerification('landlord')}>
+        <TouchableOpacity style={s.addButton} onPress={() => setScreen('addProperty')}>
           <Feather name="plus" size={16} color={COLORS.emerald} />
           <Text style={s.addButtonText}>Add Property</Text>
         </TouchableOpacity>
@@ -2704,6 +2835,9 @@ function AppScreens() {
         </TouchableOpacity>
         <ScrollView style={{ flex: 1, width: '100%' }} contentContainerStyle={{ paddingTop: 60, paddingBottom: 40, paddingHorizontal: 16 }}>
           <Text style={[s.heading, { alignSelf: 'center' }]}>Withdraw Funds</Text>
+          {!landlordApproved ? (
+            <Text style={[s.errorText, { marginTop: 8 }]}>Withdrawals unlock once your account is approved.</Text>
+          ) : null}
 
           {withdrawLoading ? (
             <ActivityIndicator color={COLORS.emerald} style={{ marginTop: 20 }} />
@@ -2745,9 +2879,9 @@ function AppScreens() {
               </View>
               {withdrawError ? <Text style={s.errorText}>{withdrawError}</Text> : null}
               <TouchableOpacity
-                style={[s.button, (withdrawSubmitting || availableBalance <= 0) && s.buttonDisabled]}
+                style={[s.button, (withdrawSubmitting || availableBalance <= 0 || !landlordApproved) && s.buttonDisabled]}
                 onPress={handleRequestWithdrawal}
-                disabled={withdrawSubmitting || availableBalance <= 0}
+                disabled={withdrawSubmitting || availableBalance <= 0 || !landlordApproved}
               >
                 <Text style={s.buttonText}>{withdrawSubmitting ? 'Submitting…' : 'Request Withdrawal'}</Text>
               </TouchableOpacity>
@@ -3210,7 +3344,7 @@ function AppScreens() {
                 <TouchableOpacity
                   style={s.payButton}
                   onPress={() => {
-                    if (tenantKycStatus !== 'approved') {
+                    if (tenantNeedsVerification) {
                       startVerification('tenant');
                       return;
                     }
@@ -3227,9 +3361,9 @@ function AppScreens() {
                     setScreen('payment');
                   }}
                 >
-                  <Feather name={tenantKycStatus !== 'approved' ? 'shield' : 'credit-card'} size={16} color="#06251C" />
+                  <Feather name={tenantNeedsVerification ? 'shield' : 'credit-card'} size={16} color="#06251C" />
                   <Text style={s.payButtonText}>
-                    {tenantKycStatus !== 'approved'
+                    {tenantNeedsVerification
                       ? 'Verify Identity to Pay'
                       : `Pay ${tenantPaidThisMonth > 0 ? 'Remaining' : 'Rent'} — GH₵ ${Math.max(0, tenantRoomInfo.rent_amount - tenantPaidThisMonth)}`}
                   </Text>
@@ -3591,7 +3725,7 @@ function AppScreens() {
     );
   }
 
-  if (screen === 'verifyIdentity') {
+  if (DOJAH_ENABLED && screen === 'verifyIdentity') {
     const backScreen: Screen = verifyRole === 'landlord' ? 'landlordDashboard' : 'tenantDashboard';
 
     if (verifySuccess) {
@@ -3661,6 +3795,179 @@ function AppScreens() {
     );
   }
 
+  if (screen === 'landlordVerify') {
+    const cardOk = GHANA_CARD_NUMBER_PATTERN.test(lvCard.trim().toUpperCase());
+    const canSubmit = !lvSubmitting && cardOk && !!lvFront && !!lvBack && !!lvSelfie && !!lvDoc;
+    const tile = (label: string, file: PickedFile | null, icon: React.ComponentProps<typeof Feather>['name'], onPress: () => void) => {
+      const isPdf = file?.mimeType === 'application/pdf';
+      return (
+        <TouchableOpacity onPress={onPress} style={{ marginHorizontal: 16, marginTop: 14, backgroundColor: COLORS.surface, borderRadius: 16, padding: file && !isPdf ? 8 : 22, alignItems: 'center', borderWidth: 2, borderColor: file ? COLORS.emerald : COLORS.amber, borderStyle: 'dashed' }}>
+          {file && !isPdf ? (
+            <Image source={{ uri: file.uri }} style={{ width: 240, height: 150, borderRadius: 12 }} />
+          ) : (
+            <>
+              <Feather name={file ? 'file-text' : icon} size={30} color={file ? COLORS.emerald : COLORS.amber} />
+              <Text style={{ color: file ? COLORS.emerald : COLORS.amber, marginTop: 8, fontSize: 14, fontFamily: FONT_BODY, textAlign: 'center' }}>
+                {file ? file.name : label}
+              </Text>
+            </>
+          )}
+          {file && !isPdf ? <Text style={{ color: COLORS.textMuted, marginTop: 6, fontSize: 12, fontFamily: FONT_BODY }}>Tap to change</Text> : null}
+        </TouchableOpacity>
+      );
+    };
+    return (
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingBottom: 40 }}>
+          <View style={s.dashHeader}>
+            <TouchableOpacity onPress={() => setScreen('landlordDashboard')}>
+              <Text style={s.backText}>Do this later</Text>
+            </TouchableOpacity>
+            <Text style={s.heading}>Verify your account</Text>
+            <View style={{ width: 80 }} />
+          </View>
+          <Text style={[s.subtitle, { marginHorizontal: 24, marginBottom: 16 }]}>
+            Submit your details once. We review every landlord by hand, usually within 1 to 2 business days. Until you are approved your listings are hidden from tenants and you cannot receive payments or withdraw.
+          </Text>
+
+          {landlordKycStatus === 'rejected' && landlordKycReason ? (
+            <View style={{ marginHorizontal: 16, marginBottom: 8, padding: 14, borderRadius: 14, borderWidth: 1, borderColor: COLORS.red, backgroundColor: 'rgba(239,68,68,0.08)' }}>
+              <Text style={{ color: COLORS.red, fontFamily: FONT_DISPLAY, fontSize: 14 }}>Your last submission was rejected</Text>
+              <Text style={{ color: COLORS.text, fontFamily: FONT_BODY_REGULAR, fontSize: 13, marginTop: 4 }}>{landlordKycReason}</Text>
+              <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY_REGULAR, fontSize: 12, marginTop: 6 }}>Fix this and submit again below.</Text>
+            </View>
+          ) : null}
+
+          <View style={{ marginHorizontal: 16 }}>
+            <Text style={s.inputLabel}>Ghana Card Number</Text>
+            <TextInput
+              style={s.input}
+              placeholder="GHA-123456789-0"
+              placeholderTextColor={COLORS.textMuted}
+              autoCapitalize="characters"
+              value={lvCard}
+              onChangeText={setLvCard}
+              editable={!lvSubmitting}
+            />
+          </View>
+
+          {tile('Ghana Card front photo', lvFront, 'credit-card', () => pickVerificationPhoto('front'))}
+          {tile('Ghana Card back photo', lvBack, 'credit-card', () => pickVerificationPhoto('back'))}
+          {tile('Take a selfie', lvSelfie, 'user', () => pickVerificationPhoto('selfie'))}
+          {tile('Proof of ownership or authority to let (photo or PDF)', lvDoc, 'file-text', pickVerificationDocument)}
+
+          {lvError ? <Text style={[s.errorText, { marginHorizontal: 16, marginTop: 12 }]}>{lvError}</Text> : null}
+
+          <TouchableOpacity style={[s.button, { margin: 16 }, !canSubmit && s.buttonDisabled]} disabled={!canSubmit} onPress={submitLandlordVerification}>
+            {lvSubmitting ? <ActivityIndicator color="#fff" /> : <Text style={s.buttonText}>Submit for review</Text>}
+          </TouchableOpacity>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    );
+  }
+
+  if (screen === 'landlordReview') {
+    return (
+      <View style={[s.container, { justifyContent: 'center' }]}>
+        <Feather name="clock" size={56} color={COLORS.amber} />
+        <Text style={[s.heading, { marginTop: 16 }]}>Under review</Text>
+        <Text style={s.subtitle}>
+          We are checking your documents. This usually takes 1 to 2 business days, and we will email you the result.
+        </Text>
+        {landlordKycSubmittedAt ? (
+          <Text style={[s.subtitle, { marginTop: -24 }]}>
+            Submitted on {new Date(landlordKycSubmittedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}
+          </Text>
+        ) : null}
+        <TouchableOpacity style={s.button} onPress={() => setScreen('landlordDashboard')}>
+          <Text style={s.buttonText}>Continue to dashboard</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
+  if (screen === 'adminReview' && isAdmin) {
+    return (
+      <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingBottom: 40, paddingTop: 40 }}>
+        <View style={s.dashHeader}>
+          <TouchableOpacity onPress={handleSignOut}>
+            <Text style={s.backText}>Sign out</Text>
+          </TouchableOpacity>
+          <Text style={s.heading}>Landlord approvals</Text>
+          <TouchableOpacity onPress={loadAdminQueue}>
+            <Text style={s.backText}>Refresh</Text>
+          </TouchableOpacity>
+        </View>
+        {adminError ? <Text style={[s.errorText, { marginHorizontal: 16 }]}>{adminError}</Text> : null}
+        {adminLoading ? <ActivityIndicator color={COLORS.emerald} style={{ marginTop: 24 }} /> : null}
+        {!adminLoading && adminQueue.length === 0 ? (
+          <Text style={[s.subtitle, { marginHorizontal: 24 }]}>No landlords are waiting for approval.</Text>
+        ) : null}
+        {adminQueue.map(item => {
+          const docs = adminDocs[item.landlord_id];
+          const busy = adminBusyId === item.landlord_id;
+          const rejecting = adminRejectingId === item.landlord_id;
+          return (
+            <View key={item.landlord_id} style={{ marginHorizontal: 16, marginBottom: 16, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, borderRadius: 18, padding: 16 }}>
+              <Text style={{ color: COLORS.text, fontFamily: FONT_DISPLAY, fontSize: 16 }}>{formatFullName(item.first_name, item.last_name)}</Text>
+              <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13, marginTop: 4 }}>{item.email ?? 'No email'}</Text>
+              <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13 }}>{item.phone || 'No phone'}</Text>
+              <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13 }}>Ghana Card: {item.ghana_card_number}</Text>
+              <Text style={{ color: COLORS.textMuted, fontFamily: FONT_BODY, fontSize: 12, marginTop: 4 }}>
+                Submitted {new Date(item.submitted_at).toLocaleString()}
+              </Text>
+
+              {docs ? (
+                <View style={{ marginTop: 10, gap: 6 }}>
+                  {docs.map(d => (
+                    <TouchableOpacity key={d.label} onPress={() => Linking.openURL(d.url)}>
+                      <Text style={{ color: COLORS.emerald, fontFamily: FONT_BODY, fontSize: 14 }}>{d.label} ↗</Text>
+                    </TouchableOpacity>
+                  ))}
+                  <Text style={{ color: COLORS.textMuted, fontFamily: FONT_BODY_REGULAR, fontSize: 11 }}>Links expire after 5 minutes.</Text>
+                </View>
+              ) : (
+                <TouchableOpacity style={{ marginTop: 10 }} onPress={() => viewAdminDocuments(item)}>
+                  <Text style={{ color: COLORS.emerald, fontFamily: FONT_BODY, fontSize: 14 }}>View documents</Text>
+                </TouchableOpacity>
+              )}
+
+              {rejecting ? (
+                <View style={{ marginTop: 12 }}>
+                  <TextInput
+                    style={[s.input, { fontSize: 14, minHeight: 70 }]}
+                    placeholder="Reason shown to the landlord"
+                    placeholderTextColor={COLORS.textMuted}
+                    multiline
+                    value={adminReason}
+                    onChangeText={setAdminReason}
+                  />
+                  <View style={{ flexDirection: 'row', gap: 10, marginTop: 10 }}>
+                    <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0, backgroundColor: COLORS.red }, busy && s.buttonDisabled]} disabled={busy} onPress={() => reviewLandlord(item.landlord_id, 'rejected')}>
+                      <Text style={s.buttonText}>{busy ? 'Saving…' : 'Confirm reject'}</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0, backgroundColor: COLORS.surface3 }]} onPress={() => { setAdminRejectingId(null); setAdminReason(''); }}>
+                      <Text style={[s.buttonText, { color: COLORS.text }]}>Cancel</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              ) : (
+                <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+                  <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0 }, busy && s.buttonDisabled]} disabled={busy} onPress={() => reviewLandlord(item.landlord_id, 'approved')}>
+                    <Text style={s.buttonText}>{busy ? 'Saving…' : 'Approve'}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0, backgroundColor: COLORS.surface3 }]} disabled={busy} onPress={() => { setAdminRejectingId(item.landlord_id); setAdminReason(''); setAdminError(''); }}>
+                    <Text style={[s.buttonText, { color: COLORS.text }]}>Reject</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+            </View>
+          );
+        })}
+      </ScrollView>
+    );
+  }
+
 }
 
 const s = StyleSheet.create({
@@ -3699,7 +4006,7 @@ const s = StyleSheet.create({
   photoPickerIcon: { marginBottom: 4 },
   photoPickerText: { color: COLORS.text, fontSize: 12, fontFamily: FONT_BODY, textAlign: 'center', paddingHorizontal: 6, paddingVertical: 4, width: '100%', backgroundColor: 'rgba(11, 18, 32, 0.75)' },
   otpRow: { flexDirection: 'row', justifyContent: 'space-between', width: '100%', marginBottom: 32 },
-  otpBox: { width: 48, height: 56, backgroundColor: COLORS.surface, borderRadius: 14, borderWidth: 2, borderColor: COLORS.border, color: COLORS.text, fontSize: 24, fontFamily: FONT_DISPLAY_BOLD },
+  otpBox: { width: 38, height: 52, backgroundColor: COLORS.surface, borderRadius: 14, borderWidth: 2, borderColor: COLORS.border, color: COLORS.text, fontSize: 20, fontFamily: FONT_DISPLAY_BOLD },
   otpBoxFilled: { borderColor: COLORS.emerald },
   termsLink: { color: COLORS.violet, fontFamily: FONT_BODY },
   legalHeading: { fontSize: 17, fontFamily: FONT_DISPLAY, color: COLORS.text, marginBottom: 6 },

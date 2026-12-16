@@ -88,7 +88,7 @@ Deno.serve(async (req) => {
   // body can't be trusted as-is - otherwise any signed-in user could start
   // (or submit an OTP for) a payment recorded against another tenant or a
   // room they don't live in. The caller's own tenant id is resolved from
-  // their Clerk token, and the room must be the one they're assigned to.
+  // their Supabase Auth token, and the room must be the one they're assigned to.
   const userClient = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, {
     global: { headers: { Authorization: req.headers.get('Authorization') ?? '' } },
   });
@@ -109,8 +109,19 @@ Deno.serve(async (req) => {
   // Enforced here, not just in the UI, since this function is reachable
   // directly with the anon key: an unverified tenant can't be trusted to
   // be who their profile says they are, so no charge is initiated for them.
-  if (callerTenant?.kyc_status !== 'approved') {
+  if (Deno.env.get('DOJAH_ENABLED') === 'true' && callerTenant?.kyc_status !== 'approved') {
     return json({ error: 'Please verify your identity before paying rent.', code: 'kyc_required' }, 403);
+  }
+
+  const { data: roomOwner, error: roomOwnerError } = await supabase
+    .from('rooms')
+    .select('property:properties(landlord:landlords(kyc_status, deleted_at))')
+    .eq('id', roomId)
+    .maybeSingle();
+  if (roomOwnerError) return json({ error: 'Could not verify this room.' }, 500);
+  const landlordRef = (roomOwner as unknown as { property?: { landlord?: { kyc_status: string | null; deleted_at: string | null } } } | null)?.property?.landlord;
+  if (!landlordRef || landlordRef.deleted_at || landlordRef.kyc_status !== 'approved') {
+    return json({ error: 'This landlord has not been approved yet, so rent cannot be paid right now.', code: 'landlord_not_approved' }, 403);
   }
 
   // Only new-payment attempts count against the limit - resubmitting an

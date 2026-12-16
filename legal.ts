@@ -66,8 +66,7 @@ const PRIVACY_POLICY: LegalDoc = {
       heading: 'Service providers we use',
       body:
         'We share only what each provider needs to do its job for us:\n' +
-        '• Clerk: sign-in and account security. Receives your email address, and sends your email verification and password-reset codes.\n' +
-        '• Supabase: hosts our database and file storage, which holds everything listed above.\n' +
+        '• Supabase: sign-in and account security (your email address and a securely hashed password, and the codes we email you), plus our database and file storage, which holds everything listed above.\n' +
         '• Paystack: processes mobile money payments. Receives your mobile money number, network, and the payment amount.\n' +
         '• Arkesel: sends rent reminder SMS messages. Receives your phone number, first name, rent amount, and room and property name.\n\n' +
         "Some of these providers store data outside Ghana, including in [COUNTRIES/REGIONS - CHECK EACH PROVIDER'S DATA REGION]. [LAWYER TO CONFIRM CROSS-BORDER TRANSFER SAFEGUARDS UNDER ACT 843.]",

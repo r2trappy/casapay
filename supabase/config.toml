@@ -1,16 +1,8 @@
 project_id = "casarentpay"
 
-# These fields exist only to counteract `supabase config push` filling
-# unspecified [auth] fields with its own defaults and overwriting the real
-# remote values - confirmed via `supabase config push`'s diff output against
-# the live project on 2026-09-14, restored to what the diff showed as the
-# original remote values. Supabase Auth itself is unused by this app (Clerk
-# handles all authentication; grepped for supabase.auth.* - zero hits), so
-# these have no functional effect on the app, but shouldn't be left drifted
-# from the project's real settings regardless.
 [auth]
-site_url = "http://localhost:3000"
-additional_redirect_urls = []
+site_url = "https://casarentpay.app"
+additional_redirect_urls = ["https://casarentpay.app/**", "http://localhost:8081/**"]
 
 [auth.mfa.totp]
 enroll_enabled = true
@@ -20,10 +12,6 @@ verify_enabled = true
 enable_confirmations = true
 max_frequency = "1m0s"
 otp_length = 8
-
-[auth.third_party.clerk]
-enabled = true
-domain = "measured-octopus-44.clerk.accounts.dev"
 
 # Same reasoning as [auth] above - pins the one storage field the CLI's
 # default disagreed with the live (free-tier) project on, so future
@@ -44,4 +32,10 @@ verify_jwt = false
 verify_jwt = true
 
 [functions.dojah-verify]
+verify_jwt = true
+
+[functions.submit-verification]
+verify_jwt = true
+
+[functions.review-landlord]
 verify_jwt = true

@@ -3,7 +3,7 @@
 // that selfie's face matches the photo on the card. Called by the app with
 // the Supabase anon key — the Dojah secret key stays server-side.
 //
-// The caller's role/identity always comes from their own Clerk-signed JWT
+// The caller's role/identity always comes from their own Supabase Auth JWT
 // (via current_tenant_id/current_landlord_id), never from the request body -
 // otherwise anyone with the anon key could mark an arbitrary tenant or
 // landlord as verified.
@@ -44,6 +44,9 @@ type Role = 'tenant' | 'landlord';
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS_HEADERS });
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+  if (Deno.env.get('DOJAH_ENABLED') !== 'true') {
+    return json({ error: 'Automated verification is not available right now.' }, 503);
+  }
 
   let body: {
     role?: Role;

@@ -15,7 +15,6 @@
     "build:legal": "node scripts/build-legal-pages.ts"
   },
   "dependencies": {
-    "@clerk/expo": "^4.3.0",
     "@expo-google-fonts/manrope": "^0.4.2",
     "@expo-google-fonts/outfit": "^0.4.3",
     "@expo/metro-runtime": "~57.0.16",
@@ -27,6 +26,7 @@
     "base64-arraybuffer": "^1.0.2",
     "expo": "^57",
     "expo-device": "~57.0.2",
+    "expo-document-picker": "~57.0.3",
     "expo-file-system": "~57.0.7",
     "expo-font": "~57.0.4",
     "expo-image-manipulator": "~57.0.20",

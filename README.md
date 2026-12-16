@@ -6,14 +6,13 @@ CasaRentPay is a mobile app for rent collection and property management in Ghana
 - Tenant role flow and room request system
 - Landlord property and room management
 - Mobile Money / rent payment flow
-- Clerk email and password authentication with email verification codes and password reset
+- Supabase Auth: email and password sign-up with a 6-digit email code, sign-in, and password reset
 - Supabase-based persistence and storage
 
 ## Tech Stack
 - Expo SDK 54
 - React Native + TypeScript
-- Clerk auth
-- Supabase
+- Supabase (Auth, database, storage, Edge Functions)
 - Paystack integration
 
 ## Quick Start
@@ -28,17 +27,16 @@ CasaRentPay is a mobile app for rent collection and property management in Ghana
    ```
 3. Create a `.env` file in the project root and add your keys:
    ```env
-   EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY=
    EXPO_PUBLIC_SUPABASE_URL=
    EXPO_PUBLIC_SUPABASE_ANON_KEY=
    EXPO_PUBLIC_PAYSTACK_PUBLIC_KEY=
    ```
    These are the client-side keys the Expo app itself reads (`EXPO_PUBLIC_`
    values are compiled into the app bundle - never put a real secret behind
-   that prefix). `CLERK_SECRET_KEY` and `PAYSTACK_SECRET_KEY` also live in
-   `.env` today but aren't currently read by any app code - the live
-   `PAYSTACK_SECRET_KEY` the app actually uses is a separate, server-side
-   Supabase Edge Function secret (see below), not this file.
+   that prefix). `PAYSTACK_SECRET_KEY` may also live in `.env` but isn't
+   read by any app code - the live `PAYSTACK_SECRET_KEY` the app actually
+   uses is a separate, server-side Supabase Edge Function secret (see
+   below), not this file.
 4. Start the app
    ```bash
    npx expo start
@@ -54,8 +52,10 @@ supabase secrets set PAYSTACK_SECRET_KEY=sk_live_...
 supabase secrets set ARKESEL_API_KEY=...
 supabase secrets set ARKESEL_SENDER_ID=...
 supabase secrets set CRON_SECRET=...
-supabase secrets set CLERK_SECRET_KEY=sk_...   # delete-account; must match the live Clerk instance
 ```
+Authentication is Supabase Auth: set the email OTP length to 6 and the
+confirm-signup and reset-password email templates to send `{{ .Token }}`
+in the dashboard (Authentication).
 `supabase secrets list` shows what's currently set (names only, not values).
 Schema changes go through `supabase/migrations/` (`supabase db push
 --linked`) - never edit the schema by hand in the Table Editor; see
@@ -85,10 +85,10 @@ and redeploy so the site matches the app.
 - Main app logic lives in `App.tsx`
 - Supabase setup is in `supabase.ts`
 - Notification scheduling is in `notifications.ts`
-- Password policy (`passwordPolicy.ts`), Clerk error messages
-  (`clerkErrors.ts`), and Supabase error messages (`supabaseErrors.ts`) are
-  each a single source of truth, imported by `App.tsx` rather than
-  duplicated inline
+- Auth state lives in `auth.tsx` (AuthProvider); the password policy
+  (`passwordPolicy.ts`), auth error messages (`authErrors.ts`), and
+  Supabase error messages (`supabaseErrors.ts`) are each a single source of
+  truth, imported by `App.tsx` rather than duplicated inline
 - Engineering standards and the latest audit against them live in `docs/`
 - This project is designed for local Expo development and mobile testing
 

@@ -1,6 +1,6 @@
 // Turns a raw Supabase/Postgres error into a message safe to show a user.
 //
-// Unlike Clerk's errors (clerkErrors.ts), a Postgres error's raw `message`
+// A Postgres error's raw `message`
 // is NOT safe to display as-is - it routinely includes real column,
 // table, and constraint names ("Could not find the 'full_name' column of
 // 'tenants' in the schema cache", "duplicate key value violates unique
@@ -8,7 +8,7 @@
 // mode that shipped to a real user this session (a schema rename left
 // tenant sign-in querying a column that no longer existed, and the raw
 // Postgres error surfaced verbatim on her screen instead of anything
-// actionable). So the default here is the opposite of clerkErrors.ts: an
+// actionable). So an
 // unrecognized error code falls back to a generic, safe message - never
 // the raw text - while still logging the full error object for debugging.
 // supabase.functions.invoke()'s error.message is *always* the literal
@@ -33,11 +33,23 @@ export async function edgeFunctionErrorMessage(error: any, fallback: string): Pr
 
 export function supabaseErrorMessage(error: any, fallback: string): string {
   if (!error) return fallback;
-  console.error('Supabase error:', error);
+  console.error('Supabase error:', { code: error.code, message: error.message, details: error.details, hint: error.hint, status: error.status });
+
+  const text = `${error.message ?? ''} ${error.details ?? ''}`;
+  if (error.status === 401 || error.code === 'PGRST301' || error.code === 'PGRST302' || error.code === 'PGRST303' || /\bJWT\b/.test(text)) {
+    return 'Your session could not be verified. Please sign out and sign in again.';
+  }
 
   switch (error.code) {
     case '23505': // unique_violation
+      if (/phone/i.test(text)) return 'That phone number is already registered to another account.';
+      if (/user_id/i.test(text)) return 'A profile already exists for this account.';
       return 'That already exists - check for a duplicate.';
+    case '22007': // invalid_datetime_format
+    case '22008': // datetime_field_overflow
+      return 'That date isn\'t valid.';
+    case '22P02': // invalid_text_representation
+      return 'One of the values entered isn\'t valid.';
     case '23503': // foreign_key_violation
       return 'That record is linked to something else and can\'t be changed right now.';
     case '23502': // not_null_violation

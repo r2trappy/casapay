@@ -10,24 +10,34 @@ export type PaymentLike = { amount: number; paid_for_month: string };
 
 export const HISTORY_MONTHS_LOOKBACK = 6;
 
+const accraYearMonth = (at: Date): { year: number; month: number } => {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Accra', year: 'numeric', month: '2-digit' }).formatToParts(at);
+  return {
+    year: Number(parts.find(p => p.type === 'year')!.value),
+    month: Number(parts.find(p => p.type === 'month')!.value),
+  };
+};
+
 export const getCurrentMonthStart = (): string => {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+  const { year, month } = accraYearMonth(new Date());
+  return `${year}-${String(month).padStart(2, '0')}-01`;
 };
 
 // Last n calendar months as 'YYYY-MM-01' strings, most recent first.
 export const getMonthsBack = (n: number): string[] => {
   const out: string[] = [];
-  const now = new Date();
+  const { year, month } = accraYearMonth(new Date());
   for (let i = 0; i < n; i++) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    out.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`);
+    const d = new Date(Date.UTC(year, month - 1 - i, 1));
+    out.push(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-01`);
   }
   return out;
 };
 
-const monthStartOf = (dateStr: string): string =>
-  `${new Date(dateStr).getFullYear()}-${String(new Date(dateStr).getMonth() + 1).padStart(2, '0')}-01`;
+const monthStartOf = (dateStr: string): string => {
+  const { year, month } = accraYearMonth(new Date(dateStr));
+  return `${year}-${String(month).padStart(2, '0')}-01`;
+};
 
 export function sumsByMonth(payments: PaymentLike[]): Map<string, number> {
   const sums = new Map<string, number>();

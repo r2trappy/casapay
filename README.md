@@ -1,17 +1,17 @@
 # CasaRentPay
 
-CasaRentPay is a mobile app for rent collection and property management in Ghana. It helps tenants find rooms, request rentals, and pay rent, while landlords manage properties, rooms, tenancy, and payments from one dashboard.
+CasaRentPay is a web app (live at https://casarentpay.app) for rent collection and property management in Ghana. It helps tenants find rooms, request rentals, and pay rent, while landlords manage properties, rooms, tenancy, and payments from one dashboard.
 
 ## Features
 - Tenant role flow and room request system
 - Landlord property and room management
 - Mobile Money / rent payment flow
-- Supabase Auth: email and password sign-up with a 6-digit email code, sign-in, and password reset
+- Supabase Auth: email and password sign-up with an 8-digit email code, sign-in, and password reset
 - Supabase-based persistence and storage
 
 ## Tech Stack
-- Expo SDK 54
-- React Native + TypeScript
+- Expo SDK 57, exported for the web with `npx expo export --platform web`
+- React Native (react-native-web) + TypeScript
 - Supabase (Auth, database, storage, Edge Functions)
 - Paystack integration
 
@@ -41,7 +41,7 @@ CasaRentPay is a mobile app for rent collection and property management in Ghana
    ```bash
    npx expo start
    ```
-5. Open the app with Expo Go on your phone or run on Android/iOS emulator.
+5. Press `w` in the Expo terminal, or run `npx expo start --web`, to open the app in your browser.
 
 ## Backend (Supabase) secrets
 The Edge Functions in `supabase/functions/` run server-side and read their
@@ -90,7 +90,7 @@ and redeploy so the site matches the app.
   Supabase error messages (`supabaseErrors.ts`) are each a single source of
   truth, imported by `App.tsx` rather than duplicated inline
 - Engineering standards and the latest audit against them live in `docs/`
-- This project is designed for local Expo development and mobile testing
+- This project is deployed as a web app; Vercel builds it from `main` on every push
 
 ## Important
 Do not commit your `.env` file to GitHub. Keep secrets in your local environment only.

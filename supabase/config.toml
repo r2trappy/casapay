@@ -28,6 +28,9 @@ verify_jwt = false
 [functions.send-rent-reminders]
 verify_jwt = false
 
+[functions.expire-pending-payments]
+verify_jwt = false
+
 [functions.delete-account]
 verify_jwt = true
 

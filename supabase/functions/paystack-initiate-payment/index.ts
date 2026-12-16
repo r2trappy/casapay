@@ -5,16 +5,15 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { chargeMobileMoney, submitOtp, verifyTransaction, toLocalMsisdn, placeholderEmail, PaystackChargeResponse } from '../_shared/paystack.ts';
 import { OutcomeUnknownError } from '../_shared/http.ts';
+import { accraMonthStart } from '../_shared/accra.ts';
+import { PENDING_HOLD_MINUTES, reconcilePayment } from '../_shared/payments.ts';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
-const getCurrentMonthStart = () => {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
-};
+const getCurrentMonthStart = () => accraMonthStart();
 
 // This function is only reachable with the public anon key (bundled in the
 // app), so nothing stops it being hammered directly. Edge Functions are
@@ -133,6 +132,7 @@ Deno.serve(async (req) => {
       .from('payments')
       .select('id', { count: 'exact', head: true })
       .eq('tenant_id', tenantId)
+      .neq('status', 'failed')
       .gte('created_at', windowStart);
     if (rateLimitError) return json({ error: 'Could not verify request rate.' }, 500);
     if ((count ?? 0) >= RATE_LIMIT_MAX_ATTEMPTS) {
@@ -167,12 +167,45 @@ Deno.serve(async (req) => {
     // server-side rather than trusting the client's claimed amount - the
     // client only ever offers a "remaining" figure as a UI convenience.
     const currentMonth = getCurrentMonthStart();
+
+    const { data: openRows, error: openError } = await supabase
+      .from('payments')
+      .select('id, amount, status, provider_transaction_id, flagged_at, created_at')
+      .eq('room_id', roomId)
+      .eq('paid_for_month', currentMonth)
+      .eq('status', 'pending')
+      .is('flagged_at', null);
+    if (openError) return json({ error: 'Could not verify remaining balance.' }, 500);
+    const holdCutoff = Date.now() - PENDING_HOLD_MINUTES * 60 * 1000;
+    for (const row of openRows ?? []) {
+      if (new Date(row.created_at).getTime() < holdCutoff) {
+        try {
+          await reconcilePayment(supabase, row);
+        } catch (e) {
+          console.error('Could not re-check a stale payment', { paymentId: row.id, error: e instanceof Error ? e.message : String(e) });
+        }
+      }
+    }
+
     const [{ data: room, error: roomError }, { data: existingPayments, error: paymentsError }] = await Promise.all([
       supabase.from('rooms').select('rent_amount').eq('id', roomId).maybeSingle(),
-      supabase.from('payments').select('amount').eq('room_id', roomId).eq('status', 'paid').eq('paid_for_month', currentMonth),
+      supabase
+        .from('payments')
+        .select('amount, status, created_at')
+        .eq('room_id', roomId)
+        .eq('paid_for_month', currentMonth)
+        .in('status', ['paid', 'pending'])
+        .is('flagged_at', null),
     ]);
     if (roomError || !room) return json({ error: 'Room not found.' }, 404);
     if (paymentsError) return json({ error: 'Could not verify remaining balance.' }, 500);
+    const inProgress = (existingPayments ?? []).some(p => p.status === 'pending');
+    if (inProgress) {
+      return json({
+        error: 'A payment for this room is already in progress. Approve the prompt on your phone, or wait a few minutes and try again.',
+        code: 'payment_in_progress',
+      }, 409);
+    }
     const alreadyPaid = (existingPayments ?? []).reduce((sum, p) => sum + p.amount, 0);
     const remaining = Math.max(0, room.rent_amount - alreadyPaid);
     if (amount > remaining) {
@@ -188,7 +221,7 @@ Deno.serve(async (req) => {
         amount,
         method: `Mobile Money (${provider})`,
         status: 'pending',
-        paid_for_month: getCurrentMonthStart(),
+        paid_for_month: currentMonth,
         paid_at: null,
         external_ref: externalRef,
         // Stored up front (and sent to Paystack as the charge reference) so
@@ -199,6 +232,12 @@ Deno.serve(async (req) => {
       })
       .select('id')
       .single();
+    if (error?.code === '23505') {
+      return json({
+        error: 'A payment for this room is already in progress. Approve the prompt on your phone, or wait a few minutes and try again.',
+        code: 'payment_in_progress',
+      }, 409);
+    }
     if (error || !created) {
       return json({ error: error?.message ?? 'Could not create payment record.' }, 500);
     }

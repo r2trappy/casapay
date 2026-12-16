@@ -1,5 +1,6 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { sendEmail } from '../_shared/email.ts';
+import { resolvePayoutAccount } from '../_shared/paystack.ts';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -26,13 +27,45 @@ Deno.serve(async (req) => {
   } catch {
     return json({ error: 'Invalid JSON body.' }, 400);
   }
-  if (!body.landlordId || (body.decision !== 'approved' && body.decision !== 'rejected')) {
-    return json({ error: 'landlordId and a decision of approved or rejected are required.' }, 400);
+  if (!body.landlordId || (body.decision !== 'approved' && body.decision !== 'rejected' && body.decision !== 'recheck')) {
+    return json({ error: 'landlordId and a decision of approved, rejected or recheck are required.' }, 400);
   }
 
   const userClient = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, {
     global: { headers: { Authorization: authorization } },
   });
+  const { data: isAdmin, error: adminError } = await userClient.rpc('is_admin');
+  if (adminError) return json({ error: 'Could not verify your account.' }, 500);
+  if (!isAdmin) return json({ error: 'Not allowed.' }, 403);
+
+  if (body.decision === 'approved' || body.decision === 'recheck') {
+    const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
+    const { data: target } = await admin
+      .from('landlords')
+      .select('kyc_status, payout_network, payout_momo_number')
+      .eq('id', body.landlordId)
+      .is('deleted_at', null)
+      .maybeSingle();
+    if (!target || target.kyc_status !== 'pending') {
+      return json({ error: 'This landlord is not awaiting review.' }, 400);
+    }
+    if (!target.payout_network || !target.payout_momo_number) {
+      return json({ error: 'This landlord has no payout details on file.' }, 400);
+    }
+    const resolution = await resolvePayoutAccount(target.payout_network, target.payout_momo_number);
+    await admin.from('landlords').update({
+      payout_account_name: resolution.ok ? resolution.accountName : null,
+      payout_resolved_at: new Date().toISOString(),
+      payout_resolve_error: resolution.ok ? null : resolution.error,
+    }).eq('id', body.landlordId);
+    if (!resolution.ok) {
+      return json({ error: `Paystack could not resolve this payout number: ${resolution.error}. Approval is blocked.`, code: 'payout_unresolved' }, 409);
+    }
+    if (body.decision === 'recheck') {
+      return json({ ok: true, accountName: resolution.accountName });
+    }
+  }
+
   const { data, error } = await userClient.rpc('review_landlord', {
     p_landlord_id: body.landlordId,
     p_decision: body.decision,

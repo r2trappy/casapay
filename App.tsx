@@ -184,7 +184,7 @@ const OTP_LENGTH = 8;
 const emptyOtp = () => Array.from({ length: OTP_LENGTH }, () => '');
 type Role = 'landlord' | 'tenant' | null;
 type PickedFile = { uri: string; name: string; mimeType: string; bytes: ArrayBuffer };
-type AdminPending = { landlord_id: string; first_name: string | null; last_name: string | null; email: string | null; phone: string | null; submitted_at: string; ghana_card_number: string; card_front_path: string; card_back_path: string; selfie_path: string; document_path: string };
+type AdminPending = { landlord_id: string; first_name: string | null; last_name: string | null; email: string | null; phone: string | null; submitted_at: string; ghana_card_number: string; card_front_path: string; card_back_path: string; selfie_path: string; document_path: string; legal_first_name: string | null; legal_last_name: string | null; payout_network: string | null; payout_momo_number: string | null; payout_account_name: string | null; payout_resolved_at: string | null; payout_resolve_error: string | null };
 
 const UNIT_TYPES = ['Single Room', 'Self-Contained', 'Studio', 'One Bedroom', 'Two Bedroom', 'Three Bedroom', 'Shop', 'Office'] as const;
 
@@ -359,6 +359,10 @@ function AppScreens() {
   const [landlordKycSubmittedAt, setLandlordKycSubmittedAt] = useState<string | null>(null);
   const [landlordKycReason, setLandlordKycReason] = useState<string | null>(null);
   const [lvCard, setLvCard] = useState('');
+  const [lvFirstName, setLvFirstName] = useState('');
+  const [lvLastName, setLvLastName] = useState('');
+  const [lvNetwork, setLvNetwork] = useState<'MTN' | 'Vodafone' | 'AirtelTigo' | ''>('');
+  const [lvPayout, setLvPayout] = useState('');
   const [lvFront, setLvFront] = useState<PickedFile | null>(null);
   const [lvBack, setLvBack] = useState<PickedFile | null>(null);
   const [lvSelfie, setLvSelfie] = useState<PickedFile | null>(null);
@@ -823,6 +827,18 @@ function AppScreens() {
       setLvError('Enter a valid Ghana Card number, e.g. GHA-123456789-0.');
       return;
     }
+    if (lvFirstName.trim().length < 2 || lvLastName.trim().length < 2) {
+      setLvError('Enter your first and last name exactly as they appear on your Ghana Card.');
+      return;
+    }
+    if (!lvNetwork) {
+      setLvError('Choose the mobile money network for your payout number.');
+      return;
+    }
+    if (!/^0?\d{9}$/.test(lvPayout.replace(/\s/g, ''))) {
+      setLvError('Enter a valid 10-digit mobile money number.');
+      return;
+    }
     setLvSubmitting(true);
     setLvError('');
     const stamp = Date.now();
@@ -846,7 +862,7 @@ function AppScreens() {
       return;
     }
     const { data, error } = await supabase.functions.invoke('submit-verification', {
-      body: { ghanaCardNumber: card, ...paths },
+      body: { ghanaCardNumber: card, ...paths, legalFirstName: lvFirstName.trim(), legalLastName: lvLastName.trim(), payoutNetwork: lvNetwork, payoutNumber: lvPayout.replace(/\s/g, '') },
     });
     setLvSubmitting(false);
     if (error || !data?.submittedAt) {
@@ -857,6 +873,10 @@ function AppScreens() {
     setLandlordKycSubmittedAt(data.submittedAt);
     setLandlordKycReason(null);
     setLvCard('');
+    setLvFirstName('');
+    setLvLastName('');
+    setLvNetwork('');
+    setLvPayout('');
     setLvFront(null);
     setLvBack(null);
     setLvSelfie(null);
@@ -941,11 +961,27 @@ function AppScreens() {
     setAdminBusyId(null);
     if (error) {
       setAdminError(await edgeFunctionErrorMessage(error, 'Could not save the decision. Please try again.'));
+      const { data: refreshed } = await supabase.rpc('admin_list_pending_landlords');
+      if (refreshed) setAdminQueue(refreshed as AdminPending[]);
       return;
     }
     setAdminQueue(prev => prev.filter(x => x.landlord_id !== landlordIdToReview));
     setAdminRejectingId(null);
     setAdminReason('');
+  };
+
+  const recheckPayout = async (landlordIdToCheck: string) => {
+    setAdminBusyId(landlordIdToCheck);
+    setAdminError('');
+    const { error } = await supabase.functions.invoke('review-landlord', {
+      body: { landlordId: landlordIdToCheck, decision: 'recheck' },
+    });
+    if (error) {
+      setAdminError(await edgeFunctionErrorMessage(error, 'Could not check the payout number. Please try again.'));
+    }
+    const { data: refreshed } = await supabase.rpc('admin_list_pending_landlords');
+    if (refreshed) setAdminQueue(refreshed as AdminPending[]);
+    setAdminBusyId(null);
   };
 
   const handleFinishOnboarding = async () => {
@@ -3797,7 +3833,8 @@ function AppScreens() {
 
   if (screen === 'landlordVerify') {
     const cardOk = GHANA_CARD_NUMBER_PATTERN.test(lvCard.trim().toUpperCase());
-    const canSubmit = !lvSubmitting && cardOk && !!lvFront && !!lvBack && !!lvSelfie && !!lvDoc;
+    const detailsOk = lvFirstName.trim().length >= 2 && lvLastName.trim().length >= 2 && !!lvNetwork && /^0?\d{9}$/.test(lvPayout.replace(/\s/g, ''));
+    const canSubmit = !lvSubmitting && cardOk && detailsOk && !!lvFront && !!lvBack && !!lvSelfie && !!lvDoc;
     const tile = (label: string, file: PickedFile | null, icon: React.ComponentProps<typeof Feather>['name'], onPress: () => void) => {
       const isPdf = file?.mimeType === 'application/pdf';
       return (
@@ -3849,6 +3886,53 @@ function AppScreens() {
               onChangeText={setLvCard}
               editable={!lvSubmitting}
             />
+            <Text style={[s.inputLabel, { marginTop: 14 }]}>First name (as on your Ghana Card)</Text>
+            <TextInput
+              style={s.input}
+              placeholder="First name"
+              placeholderTextColor={COLORS.textMuted}
+              autoCapitalize="words"
+              value={lvFirstName}
+              onChangeText={setLvFirstName}
+              editable={!lvSubmitting}
+            />
+            <Text style={[s.inputLabel, { marginTop: 14 }]}>Last name (as on your Ghana Card)</Text>
+            <TextInput
+              style={s.input}
+              placeholder="Last name"
+              placeholderTextColor={COLORS.textMuted}
+              autoCapitalize="words"
+              value={lvLastName}
+              onChangeText={setLvLastName}
+              editable={!lvSubmitting}
+            />
+            <Text style={[s.inputLabel, { marginTop: 14 }]}>Where should your rent be paid? Mobile money network</Text>
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
+              {(['MTN', 'Vodafone', 'AirtelTigo'] as const).map(network => (
+                <TouchableOpacity
+                  key={network}
+                  disabled={lvSubmitting}
+                  onPress={() => setLvNetwork(network)}
+                  style={{ flex: 1, paddingVertical: 12, borderRadius: 12, borderWidth: 2, alignItems: 'center', borderColor: lvNetwork === network ? COLORS.emerald : COLORS.border, backgroundColor: COLORS.surface }}
+                >
+                  <Text style={{ color: lvNetwork === network ? COLORS.emerald : COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 14 }}>{network}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <Text style={[s.inputLabel, { marginTop: 14 }]}>Mobile money number for payouts</Text>
+            <TextInput
+              style={s.input}
+              placeholder="0241234567"
+              placeholderTextColor={COLORS.textMuted}
+              keyboardType="phone-pad"
+              maxLength={13}
+              value={lvPayout}
+              onChangeText={setLvPayout}
+              editable={!lvSubmitting}
+            />
+            <Text style={{ color: COLORS.textMuted, fontFamily: FONT_BODY_REGULAR, fontSize: 12, marginTop: 6 }}>
+              The registered name on this number should match your Ghana Card. We check it before approving your account.
+            </Text>
           </View>
 
           {tile('Ghana Card front photo', lvFront, 'credit-card', () => pickVerificationPhoto('front'))}
@@ -3909,10 +3993,22 @@ function AppScreens() {
           const rejecting = adminRejectingId === item.landlord_id;
           return (
             <View key={item.landlord_id} style={{ marginHorizontal: 16, marginBottom: 16, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, borderRadius: 18, padding: 16 }}>
-              <Text style={{ color: COLORS.text, fontFamily: FONT_DISPLAY, fontSize: 16 }}>{formatFullName(item.first_name, item.last_name)}</Text>
+              <Text style={{ color: COLORS.text, fontFamily: FONT_DISPLAY, fontSize: 16 }}>{formatFullName(item.legal_first_name, item.legal_last_name)}</Text>
+              <Text style={{ color: COLORS.textMuted, fontFamily: FONT_BODY, fontSize: 12 }}>Name typed by the landlord</Text>
               <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13, marginTop: 4 }}>{item.email ?? 'No email'}</Text>
               <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13 }}>{item.phone || 'No phone'}</Text>
               <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13 }}>Ghana Card: {item.ghana_card_number}</Text>
+              <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13, marginTop: 6 }}>Payout: {item.payout_network} {item.payout_momo_number}</Text>
+              {item.payout_account_name ? (
+                <Text style={{ color: COLORS.emerald, fontFamily: FONT_DISPLAY, fontSize: 14 }}>Paystack name: {item.payout_account_name}</Text>
+              ) : (
+                <Text style={{ color: COLORS.red, fontFamily: FONT_BODY, fontSize: 13 }}>
+                  Paystack could not resolve this number{item.payout_resolve_error ? `: ${item.payout_resolve_error}` : ''}. Approval is blocked.
+                </Text>
+              )}
+              <TouchableOpacity disabled={busy} onPress={() => recheckPayout(item.landlord_id)}>
+                <Text style={{ color: COLORS.emerald, fontFamily: FONT_BODY, fontSize: 13, marginTop: 4 }}>Check the number again</Text>
+              </TouchableOpacity>
               <Text style={{ color: COLORS.textMuted, fontFamily: FONT_BODY, fontSize: 12, marginTop: 4 }}>
                 Submitted {new Date(item.submitted_at).toLocaleString()}
               </Text>
@@ -3953,7 +4049,7 @@ function AppScreens() {
                 </View>
               ) : (
                 <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
-                  <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0 }, busy && s.buttonDisabled]} disabled={busy} onPress={() => reviewLandlord(item.landlord_id, 'approved')}>
+                  <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0 }, (busy || !item.payout_account_name) && s.buttonDisabled]} disabled={busy || !item.payout_account_name} onPress={() => reviewLandlord(item.landlord_id, 'approved')}>
                     <Text style={s.buttonText}>{busy ? 'Saving…' : 'Approve'}</Text>
                   </TouchableOpacity>
                   <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0, backgroundColor: COLORS.surface3 }]} disabled={busy} onPress={() => { setAdminRejectingId(item.landlord_id); setAdminReason(''); setAdminError(''); }}>

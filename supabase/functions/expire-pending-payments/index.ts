@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { PENDING_HOLD_MINUTES, reconcilePayment } from '../_shared/payments.ts';
+import { PAYMENT_SELECT, PENDING_HOLD_MINUTES, reconcilePayment } from '../_shared/payments.ts';
 
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -21,7 +21,7 @@ Deno.serve(async (req) => {
   const cutoff = new Date(Date.now() - PENDING_HOLD_MINUTES * 60 * 1000).toISOString();
   const { data: rows, error } = await supabase
     .from('payments')
-    .select('id, amount, status, provider_transaction_id, flagged_at, created_at')
+    .select(PAYMENT_SELECT)
     .eq('status', 'pending')
     .is('flagged_at', null)
     .not('provider_transaction_id', 'is', null)

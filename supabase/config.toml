@@ -42,3 +42,9 @@ verify_jwt = true
 
 [functions.review-landlord]
 verify_jwt = true
+
+[functions.request-payout-details]
+verify_jwt = true
+
+[functions.review-payout-change]
+verify_jwt = true

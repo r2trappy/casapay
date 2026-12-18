@@ -1,6 +1,6 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { sendEmail } from '../_shared/email.ts';
-import { resolvePayoutAccount } from '../_shared/paystack.ts';
+import { createSubaccount, resolvePayoutAccount } from '../_shared/paystack.ts';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -42,7 +42,7 @@ Deno.serve(async (req) => {
     const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
     const { data: target } = await admin
       .from('landlords')
-      .select('kyc_status, payout_network, payout_momo_number')
+      .select('kyc_status, payout_network, payout_momo_number, paystack_subaccount_code')
       .eq('id', body.landlordId)
       .is('deleted_at', null)
       .maybeSingle();
@@ -64,6 +64,23 @@ Deno.serve(async (req) => {
     if (body.decision === 'recheck') {
       return json({ ok: true, accountName: resolution.accountName });
     }
+    if (!target.paystack_subaccount_code) {
+      const created = await createSubaccount({
+        businessName: resolution.accountName,
+        bankCode: resolution.bankCode,
+        accountNumber: target.payout_momo_number,
+        description: `CasaRentPay landlord ${body.landlordId}`,
+      });
+      if (!created.ok) {
+        console.error('Subaccount creation failed', { landlordId: body.landlordId, error: created.error });
+        return json({ error: `Paystack could not create the payout account: ${created.error}. Approval did not go through.`, code: 'subaccount_failed' }, 502);
+      }
+      const { error: storeError } = await admin.from('landlords').update({ paystack_subaccount_code: created.code }).eq('id', body.landlordId);
+      if (storeError) {
+        console.error('Could not store the subaccount code', { landlordId: body.landlordId, subaccount: created.code, storeError });
+        return json({ error: 'The payout account was created but could not be saved. Try approving again.' }, 500);
+      }
+    }
   }
 
   const { data, error } = await userClient.rpc('review_landlord', {
@@ -78,13 +95,22 @@ Deno.serve(async (req) => {
     return json({ error: 'Could not save the decision. Please try again.' }, 500);
   }
 
+  if (body.decision === 'approved') {
+    const activator = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
+    const { error: activateError } = await activator
+      .from('landlords')
+      .update({ payout_status: 'active', payout_activated_at: new Date().toISOString() })
+      .eq('id', body.landlordId);
+    if (activateError) console.error('Could not activate payouts - set payout_status manually', { landlordId: body.landlordId, activateError });
+  }
+
   const landlord = data as { email: string | null; first_name: string | null };
   const greeting = landlord.first_name && landlord.first_name !== 'New User' ? `Hello ${landlord.first_name},` : 'Hello,';
   if (body.decision === 'approved') {
     await sendEmail(
       landlord.email,
       'Your CasaRentPay account is approved',
-      `${greeting}\n\nYour CasaRentPay landlord account has been approved. Your listings are now visible to tenants and you can receive rent and withdraw your balance.\n\nThank you,\nCasaRentPay`,
+      `${greeting}\n\nYour CasaRentPay landlord account has been approved. Your listings are now visible to tenants and rent is paid to your mobile money the next working day.\n\nThank you,\nCasaRentPay`,
     );
   } else {
     await sendEmail(

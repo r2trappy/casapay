@@ -8,7 +8,7 @@ import { decode as decodeBase64 } from 'base64-arraybuffer';
 import { WebView } from 'react-native-webview';
 import * as DocumentPicker from 'expo-document-picker';
 import { AuthProvider, useAuth } from './auth';
-import { DOJAH_ENABLED } from './config';
+import { DOJAH_ENABLED, PLATFORM_FEE_DISPLAY_PERCENT } from './config';
 import { registerForPushNotifications, scheduleRentReminders, cancelRentReminders } from './notifications';
 import { planRentReminders } from './rentReminders';
 import { Feather } from '@expo/vector-icons';
@@ -60,7 +60,6 @@ const FONT_BODY = 'Manrope_500Medium';
 const FONT_BODY_REGULAR = 'Manrope_400Regular';
 const FONT_BODY_BOLD = 'Manrope_700Bold';
 
-const PLATFORM_FEE_PERCENT = 0.02;
 
 const CARD_SHADOW = {
   shadowColor: '#000000',
@@ -179,11 +178,13 @@ function Avatar({ label, colors, photoUrl }: { label: string; colors: [string, s
   );
 }
 
-type Screen = 'splash' | 'onboarding' | 'roleSelect' | 'emailSignUp' | 'emailSignIn' | 'emailVerify' | 'forgotPassword' | 'resetPassword' | 'newPassword' | 'completeProfile' | 'editProfile' | 'landlordDashboard' | 'editLandlordProfile' | 'requests' | 'withdraw' | 'tenantDashboard' | 'browseRooms' | 'browsePropertyRooms' | 'payment' | 'addProperty' | 'propertyDetail' | 'verifyIdentity' | 'landlordVerify' | 'landlordReview' | 'adminReview' | 'legal';
+type Screen = 'splash' | 'onboarding' | 'roleSelect' | 'emailSignUp' | 'emailSignIn' | 'emailVerify' | 'forgotPassword' | 'resetPassword' | 'newPassword' | 'completeProfile' | 'editProfile' | 'landlordDashboard' | 'editLandlordProfile' | 'requests' | 'payouts' | 'payoutDetails' | 'tenantDashboard' | 'browseRooms' | 'browsePropertyRooms' | 'payment' | 'addProperty' | 'propertyDetail' | 'verifyIdentity' | 'landlordVerify' | 'landlordReview' | 'adminReview' | 'legal';
 const OTP_LENGTH = 8;
 const emptyOtp = () => Array.from({ length: OTP_LENGTH }, () => '');
 type Role = 'landlord' | 'tenant' | null;
 type PickedFile = { uri: string; name: string; mimeType: string; bytes: ArrayBuffer };
+type PayoutRequest = { id: string; kind: string; network: string; momo_number: string; account_name: string; status: string; requested_at: string; hold_until: string };
+type AdminPayoutRequest = { request_id: string; landlord_id: string; kind: string; first_name: string | null; last_name: string | null; legal_first_name: string | null; legal_last_name: string | null; email: string | null; network: string; momo_number: string; account_name: string; previous_network: string | null; previous_momo_number: string | null; previous_account_name: string | null; requested_at: string; hold_until: string };
 type AdminPending = { landlord_id: string; first_name: string | null; last_name: string | null; email: string | null; phone: string | null; submitted_at: string; ghana_card_number: string; card_front_path: string; card_back_path: string; selfie_path: string; document_path: string; legal_first_name: string | null; legal_last_name: string | null; payout_network: string | null; payout_momo_number: string | null; payout_account_name: string | null; payout_resolved_at: string | null; payout_resolve_error: string | null };
 
 const UNIT_TYPES = ['Single Room', 'Self-Contained', 'Studio', 'One Bedroom', 'Two Bedroom', 'Three Bedroom', 'Shop', 'Office'] as const;
@@ -208,9 +209,9 @@ type RoomRequest = {
   created_at: string;
   tenants: { first_name: string | null; last_name: string | null; phone: string | null; date_of_birth: string | null; occupation: string | null } | null;
 };
-type Payment = { id: number | string; room_id: number | string; tenant_id: number | string | null; amount: number; method: string; status: string; paid_for_month: string; paid_at: string | null; note: string | null; provider_transaction_id?: string | null };
+type Payment = { id: number | string; room_id: number | string; tenant_id: number | string | null; amount: number; method: string; status: string; paid_for_month: string; paid_at: string | null; note: string | null; provider_transaction_id?: string | null; landlord_share?: number | null; created_at?: string };
 type Tenant = { id: number | string; user_id: string | null; first_name: string | null; last_name: string | null; phone: string | null; email?: string | null; room_id: number | string | null; date_of_birth: string | null; occupation: string | null; created_at?: string; room_assigned_at?: string | null };
-type Withdrawal = { id: string; landlord_id: string; amount: number; momo_number: string; status: string; requested_at: string; paid_at: string | null };
+
 
 // getCurrentMonthStart, getMonthsBack, HISTORY_MONTHS_LOOKBACK,
 // computeOverdueMonths, and paidMonthsAtOrAboveRent live in ./rentBalance
@@ -222,24 +223,6 @@ type Withdrawal = { id: string; landlord_id: string; amount: number; momo_number
 // last_name) rather than showing a stray leading/trailing space.
 const formatFullName = (firstName: string | null | undefined, lastName?: string | null): string =>
   [firstName, lastName].filter(Boolean).join(' ').trim();
-
-// Ghana mobile numbers are 9 significant digits, conventionally written
-// locally with a leading 0 (e.g. 0591068720) - the same local-MSISDN shape
-// _shared/paystack.ts's toLocalMsisdn produces server-side for Paystack
-// charges. withdrawals.momo_number never went through any such
-// normalization or real format check (only a bare `.length < 9`), so a
-// typo could land in the DB unnoticed - risky given payout is fulfilled
-// manually by a human reading this field. Strips non-digits, accepts
-// either a 9-digit number or one already carrying its leading 0, and
-// returns the normalized 0XXXXXXXXX form, or null if it isn't a
-// plausible Ghana mobile number.
-function normalizeGhanaMomoNumber(input: string): string | null {
-  let digits = input.replace(/\D/g, '');
-  if (digits.startsWith('233') && digits.length === 12) digits = digits.slice(3);
-  if (digits.startsWith('0') && digits.length === 10) digits = digits.slice(1);
-  if (digits.length !== 9) return null;
-  return `0${digits}`;
-}
 
 // Age is derived from date_of_birth on every read, never stored - a stored
 // age goes stale the moment a birthday passes. dateOfBirth is a
@@ -588,12 +571,17 @@ function AppScreens() {
   const [expandedHistoryRoomIds, setExpandedHistoryRoomIds] = useState<Set<string | number>>(new Set());
 
   const [landlordPaidThroughPaystack, setLandlordPaidThroughPaystack] = useState<Payment[]>([]);
-  const [landlordWithdrawals, setLandlordWithdrawals] = useState<Withdrawal[]>([]);
-  const [withdrawLoading, setWithdrawLoading] = useState(true);
-  const [withdrawAmount, setWithdrawAmount] = useState('');
-  const [withdrawMomoNumber, setWithdrawMomoNumber] = useState('');
-  const [withdrawSubmitting, setWithdrawSubmitting] = useState(false);
-  const [withdrawError, setWithdrawError] = useState('');
+  const [payoutsLoading, setPayoutsLoading] = useState(true);
+  const [payoutStatus, setPayoutStatus] = useState('none');
+  const [payoutInfo, setPayoutInfo] = useState<{ network: string | null; number: string | null; name: string | null }>({ network: null, number: null, name: null });
+  const [payoutRequest, setPayoutRequest] = useState<PayoutRequest | null>(null);
+  const [payoutNetwork, setPayoutNetwork] = useState<'MTN' | 'Vodafone' | 'AirtelTigo' | ''>('');
+  const [payoutNumber, setPayoutNumber] = useState('');
+  const [payoutResolvedName, setPayoutResolvedName] = useState<string | null>(null);
+  const [payoutBusy, setPayoutBusy] = useState(false);
+  const [payoutError, setPayoutError] = useState('');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [adminPayoutQueue, setAdminPayoutQueue] = useState<AdminPayoutRequest[]>([]);
 
   const [tenantRooms, setTenantRooms] = useState<TenantRoom[]>([]);
   const [tenantLoading, setTenantLoading] = useState(true);
@@ -654,15 +642,6 @@ function AppScreens() {
   const [otpRequired, setOtpRequired] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [paymentConfirmed, setPaymentConfirmed] = useState(false);
-
-  // Only Paystack-collected payments (provider_transaction_id set) count
-  // toward a landlord's withdrawable balance — manually logged cash/bank
-  // payments never touched CasaRentPay's Paystack account.
-  const totalEarnedAfterFee = landlordPaidThroughPaystack.reduce((sum, p) => sum + p.amount * (1 - PLATFORM_FEE_PERCENT), 0);
-  const reservedWithdrawals = landlordWithdrawals
-    .filter(w => w.status === 'pending' || w.status === 'paid')
-    .reduce((sum, w) => sum + w.amount, 0);
-  const availableBalance = Math.max(0, Math.round((totalEarnedAfterFee - reservedWithdrawals) * 100) / 100);
 
   useEffect(() => {
     if (!authLoaded || resettingPassword) return;
@@ -886,11 +865,11 @@ function AppScreens() {
 
   useEffect(() => {
     if (!user || !landlordId) return;
-    if (screen !== 'landlordDashboard' && screen !== 'landlordReview' && screen !== 'withdraw') return;
+    if (screen !== 'landlordDashboard' && screen !== 'landlordReview' && screen !== 'payouts' && screen !== 'payoutDetails') return;
     let cancelled = false;
     supabase
       .from('landlords')
-      .select('kyc_status, kyc_submitted_at, kyc_rejection_reason')
+      .select('kyc_status, kyc_submitted_at, kyc_rejection_reason, payout_status, payout_network, payout_momo_number, payout_account_name')
       .eq('id', landlordId)
       .maybeSingle()
       .then(({ data }) => {
@@ -898,6 +877,18 @@ function AppScreens() {
         setLandlordKycStatus(data.kyc_status ?? 'not_submitted');
         setLandlordKycSubmittedAt(data.kyc_submitted_at ?? null);
         setLandlordKycReason(data.kyc_rejection_reason ?? null);
+        setPayoutStatus(data.payout_status ?? 'none');
+        setPayoutInfo({ network: data.payout_network ?? null, number: data.payout_momo_number ?? null, name: data.payout_account_name ?? null });
+      });
+    supabase
+      .from('payout_change_requests')
+      .select('id, kind, network, momo_number, account_name, status, requested_at, hold_until')
+      .eq('landlord_id', landlordId)
+      .eq('status', 'pending')
+      .maybeSingle()
+      .then(({ data }) => {
+        if (cancelled) return;
+        setPayoutRequest((data as PayoutRequest | null) ?? null);
       });
     return () => { cancelled = true; };
   }, [screen, landlordId, user]);
@@ -917,6 +908,10 @@ function AppScreens() {
   useEffect(() => {
     if (screen !== 'adminReview' || !isAdmin) return;
     let cancelled = false;
+    supabase.rpc('admin_list_payout_requests').then(({ data }) => {
+      if (cancelled) return;
+      setAdminPayoutQueue((data as AdminPayoutRequest[] | null) ?? []);
+    });
     supabase.rpc('admin_list_pending_landlords').then(({ data, error }) => {
       if (cancelled) return;
       setAdminLoading(false);
@@ -966,6 +961,26 @@ function AppScreens() {
       return;
     }
     setAdminQueue(prev => prev.filter(x => x.landlord_id !== landlordIdToReview));
+    setAdminRejectingId(null);
+    setAdminReason('');
+  };
+
+  const reviewPayout = async (requestId: string, decision: 'approved' | 'rejected') => {
+    if (decision === 'rejected' && !adminReason.trim()) {
+      setAdminError('Enter a reason for the rejection.');
+      return;
+    }
+    setAdminBusyId(requestId);
+    setAdminError('');
+    const { error } = await supabase.functions.invoke('review-payout-change', {
+      body: { requestId, decision, reason: adminReason.trim() },
+    });
+    setAdminBusyId(null);
+    if (error) {
+      setAdminError(await edgeFunctionErrorMessage(error, 'Could not save the decision. Please try again.'));
+      return;
+    }
+    setAdminPayoutQueue(prev => prev.filter(x => x.request_id !== requestId));
     setAdminRejectingId(null);
     setAdminReason('');
   };
@@ -1373,25 +1388,18 @@ function AppScreens() {
   }, [screen, landlordId]);
 
   useEffect(() => {
-    if (screen !== 'withdraw' || !landlordId) return;
+    if (screen !== 'payouts' || !landlordId) return;
     let cancelled = false;
-    setWithdrawLoading(true);
+    setPayoutsLoading(true);
     (async () => {
       const roomIds = landlordRooms.map(r => r.id);
-      const [{ data: paidData, error: paidError }, { data: withdrawalsData, error: withdrawalsError }, { data: landlordRow }] = await Promise.all([
-        roomIds.length > 0
-          ? supabase.from('payments').select('*').eq('status', 'paid').not('provider_transaction_id', 'is', null).in('room_id', roomIds)
-          : Promise.resolve({ data: [] as Payment[], error: null }),
-        supabase.from('withdrawals').select('*').eq('landlord_id', landlordId).order('requested_at', { ascending: false }),
-        supabase.from('landlords').select('phone').eq('id', landlordId).maybeSingle(),
-      ]);
+      const { data, error } = roomIds.length > 0
+        ? await supabase.from('payments').select('*').not('provider_transaction_id', 'is', null).in('room_id', roomIds).order('created_at', { ascending: false }).limit(100)
+        : { data: [] as Payment[], error: null };
       if (cancelled) return;
-      if (paidError) console.error(paidError);
-      if (withdrawalsError) console.error(withdrawalsError);
-      setLandlordPaidThroughPaystack(paidData ?? []);
-      setLandlordWithdrawals((withdrawalsData as unknown as Withdrawal[]) ?? []);
-      setWithdrawMomoNumber(prev => prev || landlordRow?.phone || '');
-      setWithdrawLoading(false);
+      if (error) console.error(error);
+      setLandlordPaidThroughPaystack((data as Payment[] | null) ?? []);
+      setPayoutsLoading(false);
     })();
     return () => { cancelled = true; };
   }, [screen, landlordId, landlordRooms]);
@@ -1910,46 +1918,53 @@ function AppScreens() {
   const paidAmountForRoom = (roomId: string | number) =>
     landlordPayments.filter(p => p.room_id === roomId).reduce((sum, p) => sum + p.amount, 0);
 
-  const handleRequestWithdrawal = async () => {
-    if (!landlordId) return;
-    if (!landlordApproved) {
-      setWithdrawError('Withdrawals unlock once your account is approved.');
-      return;
-    }
-    const amount = parseFloat(withdrawAmount);
-    if (!(amount > 0)) {
-      setWithdrawError('Enter an amount to withdraw.');
-      return;
-    }
-    if (amount > availableBalance) {
-      setWithdrawError(`You can withdraw at most GH₵${availableBalance} right now.`);
-      return;
-    }
-    const normalizedMomoNumber = normalizeGhanaMomoNumber(withdrawMomoNumber);
-    if (!normalizedMomoNumber) {
-      setWithdrawError('Enter a valid 9-digit mobile money number (e.g. 0591068720).');
-      return;
-    }
-    setWithdrawSubmitting(true);
-    setWithdrawError('');
-    const { error } = await supabase.from('withdrawals').insert({
-      landlord_id: landlordId,
-      amount,
-      momo_number: normalizedMomoNumber,
-      status: 'pending',
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 60000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const checkPayoutNumber = async () => {
+    setPayoutBusy(true);
+    setPayoutError('');
+    setPayoutResolvedName(null);
+    const { data, error } = await supabase.functions.invoke('request-payout-details', {
+      body: { network: payoutNetwork, number: payoutNumber.replace(/\s/g, ''), confirm: false },
     });
-    setWithdrawSubmitting(false);
-    if (error) {
-      setWithdrawError(supabaseErrorMessage(error, 'Could not submit withdrawal request. Please try again.'));
+    setPayoutBusy(false);
+    if (error || !data?.accountName) {
+      setPayoutError(error ? await edgeFunctionErrorMessage(error, 'Could not check this number. Please try again.') : 'Could not check this number. Please try again.');
       return;
     }
-    setWithdrawAmount('');
-    const { data: withdrawalsData } = await supabase
-      .from('withdrawals')
-      .select('*')
-      .eq('landlord_id', landlordId)
-      .order('requested_at', { ascending: false });
-    setLandlordWithdrawals((withdrawalsData as unknown as Withdrawal[]) ?? []);
+    setPayoutResolvedName(data.accountName);
+  };
+
+  const confirmPayoutDetails = async () => {
+    setPayoutBusy(true);
+    setPayoutError('');
+    const { data, error } = await supabase.functions.invoke('request-payout-details', {
+      body: { network: payoutNetwork, number: payoutNumber.replace(/\s/g, ''), confirm: true },
+    });
+    setPayoutBusy(false);
+    if (error || !data?.status) {
+      setPayoutError(error ? await edgeFunctionErrorMessage(error, 'Could not submit your payout details. Please try again.') : 'Could not submit your payout details. Please try again.');
+      return;
+    }
+    setPayoutNumber('');
+    setPayoutNetwork('');
+    setPayoutResolvedName(null);
+    setScreen('payouts');
+  };
+
+  const cancelPayoutRequest = async () => {
+    setPayoutBusy(true);
+    setPayoutError('');
+    const { error } = await supabase.rpc('cancel_my_payout_request');
+    setPayoutBusy(false);
+    if (error) {
+      setPayoutError(supabaseErrorMessage(error, 'Could not cancel the request. Please try again.'));
+      return;
+    }
+    setPayoutRequest(null);
   };
 
   const handleLogPayment = async (room: Room) => {
@@ -2669,14 +2684,16 @@ function AppScreens() {
 
         <TouchableOpacity
           style={{ flexDirection: 'row', alignItems: 'center', marginHorizontal: 16, marginBottom: 20, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, borderRadius: 18, padding: 16, gap: 12, ...CARD_SHADOW }}
-          onPress={() => setScreen('withdraw')}
+          onPress={() => setScreen(landlordApproved && payoutStatus !== 'active' ? 'payoutDetails' : 'payouts')}
         >
           <View style={{ width: 40, height: 40, borderRadius: 12, backgroundColor: 'rgba(52,211,153,0.14)', alignItems: 'center', justifyContent: 'center' }}>
             <Feather name="credit-card" size={18} color={COLORS.emerald} />
           </View>
           <View style={{ flex: 1 }}>
-            <Text style={s.statLabel}>Available Balance</Text>
-            <Text style={[s.statNumber, { fontSize: 18 }]}>GH₵ {availableBalance.toLocaleString()}</Text>
+            <Text style={s.statLabel}>Payouts and payments</Text>
+            <Text style={[s.statNumber, { fontSize: 14 }]}>
+              {landlordApproved && payoutStatus !== 'active' ? 'Add your payout details to get paid' : 'Paid to your mobile money the next working day'}
+            </Text>
           </View>
           <Feather name="chevron-right" size={17} color={COLORS.textMuted} />
         </TouchableOpacity>
@@ -2863,87 +2880,153 @@ function AppScreens() {
     );
   }
 
-  if (screen === 'withdraw') {
+  if (screen === 'payouts') {
+    const holdText = payoutRequest ? new Date(payoutRequest.hold_until).toLocaleString() : '';
+    const holdPassed = payoutRequest ? new Date(payoutRequest.hold_until).getTime() <= nowMs : false;
     return (
-      <KeyboardAvoidingView style={s.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        <TouchableOpacity style={s.back} onPress={() => setScreen('landlordDashboard')}>
-          <Feather name="chevron-left" size={18} color={COLORS.text} />
-        </TouchableOpacity>
-        <ScrollView style={{ flex: 1, width: '100%' }} contentContainerStyle={{ paddingTop: 60, paddingBottom: 40, paddingHorizontal: 16 }}>
-          <Text style={[s.heading, { alignSelf: 'center' }]}>Withdraw Funds</Text>
-          {!landlordApproved ? (
-            <Text style={[s.errorText, { marginTop: 8 }]}>Withdrawals unlock once your account is approved.</Text>
+      <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingBottom: 40 }}>
+        <View style={s.dashHeader}>
+          <TouchableOpacity onPress={() => setScreen('landlordDashboard')}>
+            <Text style={s.backText}>Back</Text>
+          </TouchableOpacity>
+          <Text style={s.heading}>Payouts</Text>
+          <View style={{ width: 50 }} />
+        </View>
+
+        <View style={{ marginHorizontal: 16, marginBottom: 16, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: 'rgba(52,211,153,0.35)', borderRadius: 22, padding: 20 }}>
+          <Text style={s.paymentLabel}>Paid to your mobile money the next working day</Text>
+          {payoutStatus === 'active' ? (
+            <>
+              <Text style={[s.paymentAmount, { fontSize: 22 }]}>{payoutInfo.network} {payoutInfo.number}</Text>
+              <Text style={s.paymentRoom}>{payoutInfo.name}</Text>
+            </>
+          ) : (
+            <Text style={s.paymentRoom}>
+              {landlordApproved ? 'You have not added payout details yet. Tenants cannot pay you until you do.' : 'Payouts start once your account is approved.'}
+            </Text>
+          )}
+        </View>
+
+        <View style={{ marginHorizontal: 16, marginBottom: 16, padding: 16, borderRadius: 16, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.surface }}>
+          <Text style={{ color: COLORS.text, fontFamily: FONT_DISPLAY, fontSize: 14 }}>Fees</Text>
+          <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY_REGULAR, fontSize: 13, marginTop: 4 }}>
+            CasaRentPay charges a {PLATFORM_FEE_DISPLAY_PERCENT}% platform fee on each rent payment.
+          </Text>
+          <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY_REGULAR, fontSize: 13, marginTop: 4 }}>
+            You pay Paystack’s processing fee, which is taken out of each payment before it is paid to you.
+          </Text>
+        </View>
+
+        {payoutRequest ? (
+          <View style={{ marginHorizontal: 16, marginBottom: 16, padding: 16, borderRadius: 16, borderWidth: 1, borderColor: COLORS.amber, backgroundColor: 'rgba(242,184,75,0.12)' }}>
+            <Text style={{ color: COLORS.text, fontFamily: FONT_DISPLAY, fontSize: 14 }}>
+              {payoutRequest.kind === 'change' ? 'Change waiting for approval' : 'Payout details waiting for approval'}
+            </Text>
+            <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY_REGULAR, fontSize: 13, marginTop: 4 }}>
+              {payoutRequest.network} {payoutRequest.momo_number} ({payoutRequest.account_name})
+            </Text>
+            <Text style={{ color: COLORS.textMuted, fontFamily: FONT_BODY_REGULAR, fontSize: 12, marginTop: 4 }}>
+              {payoutRequest.kind === 'change' && !holdPassed
+                ? `On hold until ${holdText} for your security, then reviewed by us. Your current details stay in use until then.`
+                : 'We review this within 1 to 2 business days.'}
+            </Text>
+            {payoutError ? <Text style={[s.errorText, { marginTop: 8 }]}>{payoutError}</Text> : null}
+            <TouchableOpacity style={{ marginTop: 10 }} disabled={payoutBusy} onPress={cancelPayoutRequest}>
+              <Text style={{ color: COLORS.red, fontFamily: FONT_BODY, fontSize: 14 }}>{payoutBusy ? 'Cancelling…' : 'Cancel this request'}</Text>
+            </TouchableOpacity>
+          </View>
+        ) : landlordApproved ? (
+          <TouchableOpacity style={[s.button, { marginHorizontal: 16 }]} onPress={() => { setPayoutError(''); setPayoutResolvedName(null); setScreen('payoutDetails'); }}>
+            <Text style={s.buttonText}>{payoutStatus === 'active' ? 'Change payout details' : 'Add payout details'}</Text>
+          </TouchableOpacity>
+        ) : null}
+
+        <Text style={[s.sectionTitle, { marginTop: 24 }]}>Payment history</Text>
+        {payoutsLoading ? (
+          <ActivityIndicator color={COLORS.emerald} style={{ marginTop: 16 }} />
+        ) : landlordPaidThroughPaystack.length === 0 ? (
+          <Text style={[s.historyEmptyText, { marginHorizontal: 16 }]}>No mobile money payments yet.</Text>
+        ) : (
+          <View style={[s.historyList, { marginHorizontal: 16 }]}>
+            {landlordPaidThroughPaystack.map(p => (
+              <View key={p.id} style={s.historyRow}>
+                <Text style={s.historyRowMonth}>{new Date(p.paid_at ?? p.created_at ?? 0).toLocaleDateString()}</Text>
+                <Text style={s.historyRowAmount}>GH₵ {p.amount}</Text>
+                <Text style={[s.historyStatus, p.status === 'paid' ? s.historyStatusPaid : p.status === 'failed' ? s.historyStatusFailed : s.historyStatusPending]}>
+                  {p.status}
+                </Text>
+              </View>
+            ))}
+          </View>
+        )}
+      </ScrollView>
+    );
+  }
+
+  if (screen === 'payoutDetails') {
+    const numberOk = /^0?\d{9}$/.test(payoutNumber.replace(/\s/g, ''));
+    return (
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingBottom: 40 }}>
+          <View style={s.dashHeader}>
+            <TouchableOpacity onPress={() => setScreen('payouts')}>
+              <Text style={s.backText}>Back</Text>
+            </TouchableOpacity>
+            <Text style={s.heading}>Payout details</Text>
+            <View style={{ width: 50 }} />
+          </View>
+          <Text style={[s.subtitle, { marginHorizontal: 24, marginBottom: 16 }]}>
+            Rent is paid to this mobile money number the next working day. The registered name on the number should match your Ghana Card.
+            {payoutStatus === 'active' ? ' Changes are held for 24 hours and then need our approval.' : ' We approve new payout details within 1 to 2 business days.'}
+          </Text>
+          <Text style={[s.subtitle, { marginHorizontal: 24, marginBottom: 16 }]}>
+            Fees: CasaRentPay charges a {PLATFORM_FEE_DISPLAY_PERCENT}% platform fee on each rent payment, and you pay Paystack’s processing fee.
+          </Text>
+          <View style={{ marginHorizontal: 16 }}>
+            <Text style={s.inputLabel}>Mobile money network</Text>
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
+              {(['MTN', 'Vodafone', 'AirtelTigo'] as const).map(network => (
+                <TouchableOpacity
+                  key={network}
+                  disabled={payoutBusy}
+                  onPress={() => { setPayoutNetwork(network); setPayoutResolvedName(null); }}
+                  style={{ flex: 1, paddingVertical: 12, borderRadius: 12, borderWidth: 2, alignItems: 'center', borderColor: payoutNetwork === network ? COLORS.emerald : COLORS.border, backgroundColor: COLORS.surface }}
+                >
+                  <Text style={{ color: payoutNetwork === network ? COLORS.emerald : COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 14 }}>{network}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <Text style={[s.inputLabel, { marginTop: 14 }]}>Mobile money number</Text>
+            <TextInput
+              style={s.input}
+              placeholder="0241234567"
+              placeholderTextColor={COLORS.textMuted}
+              keyboardType="phone-pad"
+              maxLength={13}
+              value={payoutNumber}
+              onChangeText={text => { setPayoutNumber(text); setPayoutResolvedName(null); }}
+              editable={!payoutBusy}
+            />
+          </View>
+
+          {payoutResolvedName ? (
+            <View style={{ marginHorizontal: 16, marginTop: 16, padding: 16, borderRadius: 16, borderWidth: 1, borderColor: COLORS.emerald, backgroundColor: COLORS.surface }}>
+              <Text style={{ color: COLORS.textMuted, fontFamily: FONT_BODY, fontSize: 12 }}>Registered name on this number</Text>
+              <Text style={{ color: COLORS.emerald, fontFamily: FONT_DISPLAY, fontSize: 18, marginTop: 4 }}>{payoutResolvedName}</Text>
+              <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY_REGULAR, fontSize: 12, marginTop: 6 }}>Is this you? If not, go back and check the number and network.</Text>
+            </View>
           ) : null}
 
-          {withdrawLoading ? (
-            <ActivityIndicator color={COLORS.emerald} style={{ marginTop: 20 }} />
+          {payoutError ? <Text style={[s.errorText, { marginHorizontal: 16, marginTop: 12 }]}>{payoutError}</Text> : null}
+
+          {payoutResolvedName ? (
+            <TouchableOpacity style={[s.button, { margin: 16 }, payoutBusy && s.buttonDisabled]} disabled={payoutBusy} onPress={confirmPayoutDetails}>
+              {payoutBusy ? <ActivityIndicator color="#fff" /> : <Text style={s.buttonText}>Yes, this is me. Submit</Text>}
+            </TouchableOpacity>
           ) : (
-            <>
-              <View style={{ backgroundColor: COLORS.surface, borderWidth: 1, borderColor: 'rgba(52,211,153,0.35)', borderRadius: 22, padding: 20, marginBottom: 20 }}>
-                <Text style={s.paymentLabel}>Available Balance</Text>
-                <Text style={s.paymentAmount}>GH₵ {availableBalance.toLocaleString()}</Text>
-                <Text style={s.paymentRoom}>After CasaRentPay’s {Math.round(PLATFORM_FEE_PERCENT * 100)}% platform fee on mobile money payments collected</Text>
-              </View>
-
-              <View style={s.inputContainer}>
-                <Text style={s.inputLabel}>Amount to Withdraw</Text>
-                <TextInput
-                  style={s.input}
-                  placeholder={`Up to GH₵${availableBalance}`}
-                  placeholderTextColor={COLORS.textMuted}
-                  keyboardType="decimal-pad"
-                  value={withdrawAmount}
-                  onChangeText={setWithdrawAmount}
-                  editable={!withdrawSubmitting}
-                />
-              </View>
-              <View style={s.inputContainer}>
-                <Text style={s.inputLabel}>MoMo Number to Receive</Text>
-                <View style={s.phoneRow}>
-                  <View style={s.flag}><Text style={s.flagText}>🇬🇭 +233</Text></View>
-                  <TextInput
-                    style={[s.input, s.inputSpaced]}
-                    placeholder="XX XXX XXXX"
-                    placeholderTextColor={COLORS.textMuted}
-                    keyboardType="phone-pad"
-                    maxLength={10}
-                    value={withdrawMomoNumber}
-                    onChangeText={setWithdrawMomoNumber}
-                    editable={!withdrawSubmitting}
-                  />
-                </View>
-              </View>
-              {withdrawError ? <Text style={s.errorText}>{withdrawError}</Text> : null}
-              <TouchableOpacity
-                style={[s.button, (withdrawSubmitting || availableBalance <= 0 || !landlordApproved) && s.buttonDisabled]}
-                onPress={handleRequestWithdrawal}
-                disabled={withdrawSubmitting || availableBalance <= 0 || !landlordApproved}
-              >
-                <Text style={s.buttonText}>{withdrawSubmitting ? 'Submitting…' : 'Request Withdrawal'}</Text>
-              </TouchableOpacity>
-
-              <Text style={[s.sectionTitle, { paddingHorizontal: 0, marginTop: 28 }]}>History</Text>
-              {landlordWithdrawals.length === 0 ? (
-                <Text style={s.historyEmptyText}>No withdrawal requests yet.</Text>
-              ) : (
-                <View style={s.historyList}>
-                  {landlordWithdrawals.map(w => (
-                    <View key={w.id} style={s.historyRow}>
-                      <Text style={s.historyRowMonth}>{new Date(w.requested_at).toLocaleDateString()}</Text>
-                      <Text style={s.historyRowAmount}>GH₵ {w.amount}</Text>
-                      <Text
-                        style={[
-                          s.historyStatus,
-                          w.status === 'paid' ? s.historyStatusPaid : w.status === 'declined' ? s.historyStatusFailed : s.historyStatusPending,
-                        ]}
-                      >
-                        {w.status}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              )}
-            </>
+            <TouchableOpacity style={[s.button, { margin: 16 }, (payoutBusy || !payoutNetwork || !numberOk) && s.buttonDisabled]} disabled={payoutBusy || !payoutNetwork || !numberOk} onPress={checkPayoutNumber}>
+              {payoutBusy ? <ActivityIndicator color="#fff" /> : <Text style={s.buttonText}>Check this number</Text>}
+            </TouchableOpacity>
           )}
         </ScrollView>
       </KeyboardAvoidingView>
@@ -3864,7 +3947,7 @@ function AppScreens() {
             <View style={{ width: 80 }} />
           </View>
           <Text style={[s.subtitle, { marginHorizontal: 24, marginBottom: 16 }]}>
-            Submit your details once. We review every landlord by hand, usually within 1 to 2 business days. Until you are approved your listings are hidden from tenants and you cannot receive payments or withdraw.
+            Submit your details once. We review every landlord by hand, usually within 1 to 2 business days. Until you are approved your listings are hidden from tenants and tenants cannot pay you.
           </Text>
 
           {landlordKycStatus === 'rejected' && landlordKycReason ? (
@@ -4053,6 +4136,62 @@ function AppScreens() {
                     <Text style={s.buttonText}>{busy ? 'Saving…' : 'Approve'}</Text>
                   </TouchableOpacity>
                   <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0, backgroundColor: COLORS.surface3 }]} disabled={busy} onPress={() => { setAdminRejectingId(item.landlord_id); setAdminReason(''); setAdminError(''); }}>
+                    <Text style={[s.buttonText, { color: COLORS.text }]}>Reject</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+            </View>
+          );
+        })}
+
+        <Text style={[s.sectionTitle, { marginTop: 12 }]}>Payout details to review</Text>
+        {adminPayoutQueue.length === 0 ? (
+          <Text style={[s.subtitle, { marginHorizontal: 24 }]}>No payout changes are waiting.</Text>
+        ) : null}
+        {adminPayoutQueue.map(item => {
+          const busy = adminBusyId === item.request_id;
+          const rejecting = adminRejectingId === item.request_id;
+          const onHold = new Date(item.hold_until).getTime() > nowMs;
+          return (
+            <View key={item.request_id} style={{ marginHorizontal: 16, marginBottom: 16, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, borderRadius: 18, padding: 16 }}>
+              <Text style={{ color: COLORS.text, fontFamily: FONT_DISPLAY, fontSize: 16 }}>{formatFullName(item.legal_first_name ?? item.first_name, item.legal_last_name ?? item.last_name)}</Text>
+              <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13 }}>{item.email ?? 'No email'}</Text>
+              <Text style={{ color: COLORS.amber, fontFamily: FONT_BODY, fontSize: 12, marginTop: 6 }}>{item.kind === 'change' ? 'CHANGE of payout details' : 'First payout details'}</Text>
+              <Text style={{ color: COLORS.emerald, fontFamily: FONT_DISPLAY, fontSize: 14, marginTop: 4 }}>New: {item.network} {item.momo_number}</Text>
+              <Text style={{ color: COLORS.emerald, fontFamily: FONT_BODY, fontSize: 13 }}>Paystack name: {item.account_name}</Text>
+              {item.kind === 'change' ? (
+                <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13, marginTop: 4 }}>
+                  Previous: {item.previous_network} {item.previous_momo_number} ({item.previous_account_name})
+                </Text>
+              ) : null}
+              <Text style={{ color: COLORS.textMuted, fontFamily: FONT_BODY, fontSize: 12, marginTop: 4 }}>
+                Requested {new Date(item.requested_at).toLocaleString()}{onHold ? ` · on hold until ${new Date(item.hold_until).toLocaleString()}` : ''}
+              </Text>
+              {rejecting ? (
+                <View style={{ marginTop: 12 }}>
+                  <TextInput
+                    style={[s.input, { fontSize: 14, minHeight: 70 }]}
+                    placeholder="Reason shown to the landlord"
+                    placeholderTextColor={COLORS.textMuted}
+                    multiline
+                    value={adminReason}
+                    onChangeText={setAdminReason}
+                  />
+                  <View style={{ flexDirection: 'row', gap: 10, marginTop: 10 }}>
+                    <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0, backgroundColor: COLORS.red }, busy && s.buttonDisabled]} disabled={busy} onPress={() => reviewPayout(item.request_id, 'rejected')}>
+                      <Text style={s.buttonText}>{busy ? 'Saving…' : 'Confirm reject'}</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0, backgroundColor: COLORS.surface3 }]} onPress={() => { setAdminRejectingId(null); setAdminReason(''); }}>
+                      <Text style={[s.buttonText, { color: COLORS.text }]}>Cancel</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              ) : (
+                <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+                  <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0 }, (busy || onHold) && s.buttonDisabled]} disabled={busy || onHold} onPress={() => reviewPayout(item.request_id, 'approved')}>
+                    <Text style={s.buttonText}>{busy ? 'Saving…' : onHold ? 'On hold' : 'Approve'}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0, backgroundColor: COLORS.surface3 }]} disabled={busy} onPress={() => { setAdminRejectingId(item.request_id); setAdminReason(''); setAdminError(''); }}>
                     <Text style={[s.buttonText, { color: COLORS.text }]}>Reject</Text>
                   </TouchableOpacity>
                 </View>

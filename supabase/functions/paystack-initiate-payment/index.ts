@@ -6,7 +6,7 @@ import { createClient } from 'npm:@supabase/supabase-js@2';
 import { chargeMobileMoney, submitOtp, verifyTransaction, toLocalMsisdn, placeholderEmail, PaystackChargeResponse } from '../_shared/paystack.ts';
 import { OutcomeUnknownError } from '../_shared/http.ts';
 import { accraMonthStart } from '../_shared/accra.ts';
-import { PENDING_HOLD_MINUTES, reconcilePayment } from '../_shared/payments.ts';
+import { PAYMENT_SELECT, PENDING_HOLD_MINUTES, reconcilePayment } from '../_shared/payments.ts';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -114,14 +114,30 @@ Deno.serve(async (req) => {
 
   const { data: roomOwner, error: roomOwnerError } = await supabase
     .from('rooms')
-    .select('property:properties(landlord:landlords(kyc_status, deleted_at))')
+    .select('property:properties(landlord:landlords(kyc_status, deleted_at, paystack_subaccount_code, payout_status))')
     .eq('id', roomId)
     .maybeSingle();
   if (roomOwnerError) return json({ error: 'Could not verify this room.' }, 500);
-  const landlordRef = (roomOwner as unknown as { property?: { landlord?: { kyc_status: string | null; deleted_at: string | null } } } | null)?.property?.landlord;
+  const landlordRef = (roomOwner as unknown as { property?: { landlord?: { kyc_status: string | null; deleted_at: string | null; paystack_subaccount_code: string | null; payout_status: string | null } } } | null)?.property?.landlord;
   if (!landlordRef || landlordRef.deleted_at || landlordRef.kyc_status !== 'approved') {
     return json({ error: 'This landlord has not been approved yet, so rent cannot be paid right now.', code: 'landlord_not_approved' }, 403);
   }
+  if (landlordRef.payout_status !== 'active' || !landlordRef.paystack_subaccount_code) {
+    return json({ error: 'This landlord has not set up their payout details yet, so rent cannot be paid right now.', code: 'landlord_payout_not_ready' }, 403);
+  }
+  const subaccountCode = landlordRef.paystack_subaccount_code;
+
+  const feePercent = Number(Deno.env.get('PLATFORM_FEE_PERCENT') ?? '0');
+  if (!Number.isFinite(feePercent) || feePercent < 0 || feePercent > 50) {
+    console.error('PLATFORM_FEE_PERCENT is invalid', Deno.env.get('PLATFORM_FEE_PERCENT'));
+    return json({ error: 'Payments are temporarily unavailable. Please try again later.' }, 500);
+  }
+  const bearerSetting = Deno.env.get('PAYSTACK_FEE_BEARER') ?? 'account';
+  if (bearerSetting !== 'account' && bearerSetting !== 'subaccount') {
+    console.error('PAYSTACK_FEE_BEARER is invalid', bearerSetting);
+    return json({ error: 'Payments are temporarily unavailable. Please try again later.' }, 500);
+  }
+  const platformFeePesewas = Math.round(Math.round(amount * 100) * feePercent / 100);
 
   // Only new-payment attempts count against the limit - resubmitting an
   // OTP for an already-started payment isn't a new attempt at initiating
@@ -170,7 +186,7 @@ Deno.serve(async (req) => {
 
     const { data: openRows, error: openError } = await supabase
       .from('payments')
-      .select('id, amount, status, provider_transaction_id, flagged_at, created_at')
+      .select(PAYMENT_SELECT)
       .eq('room_id', roomId)
       .eq('paid_for_month', currentMonth)
       .eq('status', 'pending')
@@ -228,6 +244,8 @@ Deno.serve(async (req) => {
         // the webhook can match this row even if the charge response itself
         // is lost to a timeout.
         provider_transaction_id: externalRef,
+        subaccount_code: subaccountCode,
+        platform_fee: platformFeePesewas / 100,
         note: `MoMo ${provider} ${toLocalMsisdn(momoNumber)}`,
       })
       .select('id')
@@ -256,6 +274,9 @@ Deno.serve(async (req) => {
         amount,
         phone: momoNumber,
         provider,
+        subaccount: subaccountCode,
+        transactionCharge: platformFeePesewas,
+        bearer: bearerSetting,
       });
     }
 

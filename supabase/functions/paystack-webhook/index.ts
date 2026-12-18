@@ -1,6 +1,6 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { verifyWebhookSignature } from '../_shared/paystack.ts';
-import { reconcilePayment } from '../_shared/payments.ts';
+import { PAYMENT_SELECT, reconcilePayment } from '../_shared/payments.ts';
 
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -32,7 +32,7 @@ Deno.serve(async (req) => {
 
   const { data: paymentRow } = await supabase
     .from('payments')
-    .select('id, amount, status, provider_transaction_id, flagged_at, created_at')
+    .select(PAYMENT_SELECT)
     .eq('provider_transaction_id', reference)
     .maybeSingle();
 

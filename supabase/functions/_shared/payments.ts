@@ -12,7 +12,13 @@ export type PaymentRow = {
   provider_transaction_id: string | null;
   flagged_at: string | null;
   created_at: string;
+  subaccount_code?: string | null;
 };
+
+export const PAYMENT_SELECT = 'id, amount, status, provider_transaction_id, flagged_at, created_at, subaccount_code';
+
+const toCedis = (pesewas: unknown): number | null =>
+  typeof pesewas === 'number' && Number.isFinite(pesewas) ? Math.round(pesewas) / 100 : null;
 
 export type ReconcileOutcome = 'paid' | 'failed' | 'flagged' | 'still_pending' | 'skipped';
 
@@ -55,9 +61,22 @@ export async function reconcilePayment(supabase: SupabaseClient, row: PaymentRow
       await flagPayment(supabase, row, `Amount mismatch: Paystack reported ${data.amount} pesewas, expected ${expectedPesewas}`);
       return 'flagged';
     }
+    const returnedSubaccount = typeof data.subaccount === 'string' ? data.subaccount : data.subaccount?.subaccount_code;
+    if (row.subaccount_code && returnedSubaccount && returnedSubaccount !== row.subaccount_code) {
+      await flagPayment(supabase, row, `Subaccount mismatch: Paystack reported ${returnedSubaccount}, expected ${row.subaccount_code}`);
+      return 'flagged';
+    }
+    const split = data.fees_split ?? null;
     const { data: updated } = await supabase
       .from('payments')
-      .update({ status: 'paid', paid_at: new Date().toISOString() })
+      .update({
+        status: 'paid',
+        paid_at: new Date().toISOString(),
+        paystack_fee: toCedis(split?.paystack ?? data.fees),
+        platform_share: toCedis(split?.integration),
+        landlord_share: toCedis(split?.subaccount),
+        provider_split: { fees: data.fees ?? null, fees_split: split, subaccount: returnedSubaccount ?? null, split: data.split ?? null },
+      })
       .eq('id', row.id)
       .in('status', ['pending', 'failed'])
       .is('flagged_at', null)

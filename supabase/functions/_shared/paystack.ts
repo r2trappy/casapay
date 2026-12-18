@@ -61,10 +61,14 @@ export type PaystackVerifyResponse = {
     status: string;
     amount: number;
     currency?: string;
+    fees?: number;
+    fees_split?: { paystack?: number; integration?: number; subaccount?: number } | null;
+    subaccount?: { subaccount_code?: string } | string | null;
+    split?: unknown;
   };
 };
 
-export type PayoutResolution = { ok: true; accountName: string } | { ok: false; error: string };
+export type PayoutResolution = { ok: true; accountName: string; bankCode: string } | { ok: false; error: string };
 
 const NETWORK_BANK_MATCH: Record<string, { fallback: string; names: string[] }> = {
   MTN: { fallback: 'MTN', names: ['mtn'] },
@@ -72,7 +76,7 @@ const NETWORK_BANK_MATCH: Record<string, { fallback: string; names: string[] }> 
   AirtelTigo: { fallback: 'ATL', names: ['airtel', 'tigo'] },
 };
 
-async function networkBankCode(network: string): Promise<string | null> {
+export async function networkBankCode(network: string): Promise<string | null> {
   const match = NETWORK_BANK_MATCH[network];
   if (!match) return null;
   try {
@@ -100,7 +104,7 @@ export async function resolvePayoutAccount(network: string, momoNumber: string):
       { timeoutMs: VERIFY_TIMEOUT_MS, retries: 1 },
     );
     const name = resp.data?.account_name?.trim();
-    if (resp.status && name) return { ok: true, accountName: name };
+    if (resp.status && name) return { ok: true, accountName: name, bankCode };
     return { ok: false, error: resp.message || 'Paystack could not find an account for this number.' };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : 'Paystack could not be reached.' };
@@ -116,6 +120,9 @@ export async function chargeMobileMoney(params: {
   amount: number; // in cedis — converted to pesewas here
   phone: string;
   provider: string;
+  subaccount?: string;
+  transactionCharge?: number;
+  bearer?: 'account' | 'subaccount';
 }): Promise<PaystackChargeResponse> {
   return fetchJson<PaystackChargeResponse>(
     `${PAYSTACK_BASE_URL}/charge`,
@@ -127,6 +134,13 @@ export async function chargeMobileMoney(params: {
         email: params.email,
         amount: Math.round(params.amount * 100),
         currency: 'GHS',
+        ...(params.subaccount
+          ? {
+              subaccount: params.subaccount,
+              bearer: params.bearer ?? 'account',
+              ...(params.transactionCharge ? { transaction_charge: params.transactionCharge } : {}),
+            }
+          : {}),
         mobile_money: {
           phone: toLocalMsisdn(params.phone),
           provider: providerCode(params.provider),
@@ -173,4 +187,34 @@ export async function verifyWebhookSignature(rawBody: string, signature: string 
     .map(b => b.toString(16).padStart(2, '0'))
     .join('');
   return computed === signature;
+}
+
+export async function createSubaccount(params: {
+  businessName: string;
+  bankCode: string;
+  accountNumber: string;
+  description: string;
+}): Promise<{ ok: true; code: string } | { ok: false; error: string }> {
+  try {
+    const resp = await fetchJson<{ status: boolean; message?: string; data?: { subaccount_code?: string } }>(
+      `${PAYSTACK_BASE_URL}/subaccount`,
+      {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({
+          business_name: params.businessName,
+          settlement_bank: params.bankCode,
+          account_number: toLocalMsisdn(params.accountNumber),
+          percentage_charge: 0,
+          description: params.description,
+        }),
+      },
+      { timeoutMs: CHARGE_TIMEOUT_MS },
+    );
+    const code = resp.data?.subaccount_code;
+    if (resp.status && code) return { ok: true, code };
+    return { ok: false, error: resp.message || 'Paystack could not create the payout account.' };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : 'Paystack could not be reached.' };
+  }
 }

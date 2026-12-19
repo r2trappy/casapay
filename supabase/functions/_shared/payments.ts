@@ -17,8 +17,10 @@ export type PaymentRow = {
 
 export const PAYMENT_SELECT = 'id, amount, status, provider_transaction_id, flagged_at, created_at, subaccount_code';
 
-const toCedis = (pesewas: unknown): number | null =>
-  typeof pesewas === 'number' && Number.isFinite(pesewas) ? Math.round(pesewas) / 100 : null;
+const toCedis = (pesewas: unknown): number | null => {
+  const value = typeof pesewas === 'string' && pesewas.trim() !== '' ? Number(pesewas) : pesewas;
+  return typeof value === 'number' && Number.isFinite(value) ? Math.round(value) / 100 : null;
+};
 
 export type ReconcileOutcome = 'paid' | 'failed' | 'flagged' | 'still_pending' | 'skipped';
 

@@ -184,6 +184,7 @@ const emptyOtp = () => Array.from({ length: OTP_LENGTH }, () => '');
 type Role = 'landlord' | 'tenant' | null;
 type PickedFile = { uri: string; name: string; mimeType: string; bytes: ArrayBuffer };
 type PayoutRequest = { id: string; kind: string; network: string; momo_number: string; account_name: string; status: string; requested_at: string; hold_until: string };
+type AdminPaymentReview = { payment_id: string; created_at: string; paid_for_month: string | null; amount: number | string; status: string; flagged_at: string | null; flag_reason: string | null; reference: string | null; platform_share: number | string | null; paystack_fee: number | string | null; landlord_share: number | string | null; tenant_name: string | null; landlord_name: string | null; property_name: string | null; room_number: string | null };
 type AdminPayoutRequest = { request_id: string; landlord_id: string; kind: string; first_name: string | null; last_name: string | null; legal_first_name: string | null; legal_last_name: string | null; email: string | null; network: string; momo_number: string; account_name: string; previous_network: string | null; previous_momo_number: string | null; previous_account_name: string | null; requested_at: string; hold_until: string };
 type AdminPending = { landlord_id: string; first_name: string | null; last_name: string | null; email: string | null; phone: string | null; submitted_at: string; ghana_card_number: string; card_front_path: string; card_back_path: string; selfie_path: string; document_path: string; legal_first_name: string | null; legal_last_name: string | null; payout_network: string | null; payout_momo_number: string | null; payout_account_name: string | null; payout_resolved_at: string | null; payout_resolve_error: string | null };
 
@@ -582,6 +583,8 @@ function AppScreens() {
   const [payoutError, setPayoutError] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [adminPayoutQueue, setAdminPayoutQueue] = useState<AdminPayoutRequest[]>([]);
+  const [adminPayments, setAdminPayments] = useState<AdminPaymentReview[]>([]);
+  const [adminPaymentsError, setAdminPaymentsError] = useState('');
 
   const [tenantRooms, setTenantRooms] = useState<TenantRoom[]>([]);
   const [tenantLoading, setTenantLoading] = useState(true);
@@ -893,9 +896,20 @@ function AppScreens() {
     return () => { cancelled = true; };
   }, [screen, landlordId, user]);
 
+  const loadAdminPayments = async () => {
+    setAdminPaymentsError('');
+    const { data, error } = await supabase.rpc('admin_list_payments_to_review');
+    if (error) {
+      setAdminPaymentsError(supabaseErrorMessage(error, 'Could not load the payments to review.'));
+      return;
+    }
+    setAdminPayments((data as AdminPaymentReview[] | null) ?? []);
+  };
+
   const loadAdminQueue = async () => {
     setAdminLoading(true);
     setAdminError('');
+    loadAdminPayments();
     const { data, error } = await supabase.rpc('admin_list_pending_landlords');
     setAdminLoading(false);
     if (error) {
@@ -908,6 +922,14 @@ function AppScreens() {
   useEffect(() => {
     if (screen !== 'adminReview' || !isAdmin) return;
     let cancelled = false;
+    supabase.rpc('admin_list_payments_to_review').then(({ data, error }) => {
+      if (cancelled) return;
+      if (error) {
+        setAdminPaymentsError(supabaseErrorMessage(error, 'Could not load the payments to review.'));
+        return;
+      }
+      setAdminPayments((data as AdminPaymentReview[] | null) ?? []);
+    });
     supabase.rpc('admin_list_payout_requests').then(({ data }) => {
       if (cancelled) return;
       setAdminPayoutQueue((data as AdminPayoutRequest[] | null) ?? []);
@@ -4196,6 +4218,35 @@ function AppScreens() {
                   </TouchableOpacity>
                 </View>
               )}
+            </View>
+          );
+        })}
+
+        <Text style={[s.sectionTitle, { marginTop: 12 }]}>Payments to review</Text>
+        {adminPaymentsError ? <Text style={[s.errorText, { marginHorizontal: 16 }]}>{adminPaymentsError}</Text> : null}
+        {!adminPaymentsError && adminPayments.length === 0 ? (
+          <Text style={[s.subtitle, { marginHorizontal: 24 }]}>No flagged, failed or stuck payments.</Text>
+        ) : null}
+        {adminPayments.map(item => {
+          const money = (value: number | string | null) => (value === null || value === undefined ? 'n/a' : `GH₵${Number(value).toFixed(2)}`);
+          const label = item.flagged_at ? 'Flagged' : item.status === 'failed' ? 'Failed' : 'Pending over 15 minutes';
+          const labelColor = item.flagged_at || item.status === 'failed' ? COLORS.red : COLORS.textSecondary;
+          const line = { color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13 } as const;
+          return (
+            <View key={item.payment_id} style={{ marginHorizontal: 16, marginBottom: 12, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, borderRadius: 18, padding: 16 }}>
+              <Text style={{ color: labelColor, fontFamily: FONT_DISPLAY, fontSize: 14 }}>{label}</Text>
+              <Text style={{ color: COLORS.text, fontFamily: FONT_DISPLAY, fontSize: 18, marginTop: 2 }}>{money(item.amount)}</Text>
+              <Text style={line}>{new Date(item.created_at).toLocaleString('en-GB', { timeZone: 'Africa/Accra' })}</Text>
+              <Text style={[line, { marginTop: 6 }]}>Status: {item.status}</Text>
+              {item.flag_reason ? <Text style={[line, { color: COLORS.red }]}>Reason: {item.flag_reason}</Text> : null}
+              <Text style={[line, { marginTop: 6 }]}>Tenant: {item.tenant_name ?? 'unknown'}</Text>
+              <Text style={line}>Landlord: {item.landlord_name ?? 'unknown'}</Text>
+              <Text style={line}>Room: {[item.property_name, item.room_number ? `Room ${item.room_number}` : null].filter(Boolean).join(', ') || 'unknown'}</Text>
+              <Text style={line}>Month: {item.paid_for_month ?? 'n/a'}</Text>
+              <Text style={[line, { marginTop: 6 }]}>Reference: {item.reference ?? 'none'}</Text>
+              <Text style={line}>Platform: {money(item.platform_share)}</Text>
+              <Text style={line}>Paystack fee: {money(item.paystack_fee)}</Text>
+              <Text style={line}>Landlord share: {money(item.landlord_share)}</Text>
             </View>
           );
         })}

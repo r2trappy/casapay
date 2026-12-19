@@ -1,5 +1,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { PAYMENT_SELECT, PENDING_HOLD_MINUTES, reconcilePayment } from '../_shared/payments.ts';
+import { sendPaymentEmails } from '../_shared/paymentEmails.ts';
+import { sendEmail } from '../_shared/email.ts';
 
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -38,6 +40,7 @@ Deno.serve(async (req) => {
     try {
       const outcome = await reconcilePayment(supabase, row);
       counts[outcome] += 1;
+      if (outcome === 'paid') await sendPaymentEmails(supabase, row.id, sendEmail);
     } catch (e) {
       counts.errors += 1;
       console.error('Reconcile failed', { paymentId: row.id, error: e instanceof Error ? e.message : String(e) });

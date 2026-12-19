@@ -3,5 +3,5 @@
   "compilerOptions": {
     "strict": true
   },
-  "exclude": ["node_modules", "supabase/functions", "rentBalance.test.ts", "rentReminders.test.ts", "scripts"]
+  "exclude": ["node_modules", "supabase/functions", "rentBalance.test.ts", "rentReminders.test.ts", "paymentEmails.test.ts", "scripts"]
 }

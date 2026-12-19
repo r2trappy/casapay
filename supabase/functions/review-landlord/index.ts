@@ -1,6 +1,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { sendEmail } from '../_shared/email.ts';
 import { createSubaccount, resolvePayoutAccount } from '../_shared/paystack.ts';
+import { MIN_APPROVAL_REASON_LENGTH, legalNameMatchesResolved } from '../_shared/nameMatch.ts';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -38,11 +39,12 @@ Deno.serve(async (req) => {
   if (adminError) return json({ error: 'Could not verify your account.' }, 500);
   if (!isAdmin) return json({ error: 'Not allowed.' }, 403);
 
+  let approvalNote = '';
   if (body.decision === 'approved' || body.decision === 'recheck') {
     const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
     const { data: target } = await admin
       .from('landlords')
-      .select('kyc_status, payout_network, payout_momo_number, paystack_subaccount_code')
+      .select('kyc_status, payout_network, payout_momo_number, paystack_subaccount_code, legal_first_name, legal_last_name')
       .eq('id', body.landlordId)
       .is('deleted_at', null)
       .maybeSingle();
@@ -63,6 +65,12 @@ Deno.serve(async (req) => {
     }
     if (body.decision === 'recheck') {
       return json({ ok: true, accountName: resolution.accountName });
+    }
+    if (!legalNameMatchesResolved(target.legal_first_name, target.legal_last_name, resolution.accountName)) {
+      approvalNote = (body.reason ?? '').trim();
+      if (approvalNote.length < MIN_APPROVAL_REASON_LENGTH) {
+        return json({ error: `The wallet name does not match the legal name the landlord typed. Enter a reason of at least ${MIN_APPROVAL_REASON_LENGTH} characters to approve.`, code: 'name_mismatch_reason_required' }, 400);
+      }
     }
     if (!target.paystack_subaccount_code) {
       const created = await createSubaccount({
@@ -86,7 +94,7 @@ Deno.serve(async (req) => {
   const { data, error } = await userClient.rpc('review_landlord', {
     p_landlord_id: body.landlordId,
     p_decision: body.decision,
-    p_reason: body.reason ?? '',
+    p_reason: body.decision === 'approved' ? approvalNote : (body.reason ?? ''),
   });
   if (error) {
     if (error.code === '42501') return json({ error: 'Not allowed.' }, 403);

@@ -1,6 +1,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { sendEmail } from '../_shared/email.ts';
 import { createSubaccount, resolvePayoutAccount } from '../_shared/paystack.ts';
+import { MIN_APPROVAL_REASON_LENGTH, legalNameMatchesResolved } from '../_shared/nameMatch.ts';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -81,6 +82,17 @@ Deno.serve(async (req) => {
     return json({ error: `The account name changed from "${request.account_name}" to "${resolution.accountName}". Reject this request and ask the landlord to submit again.`, code: 'payout_name_changed' }, 409);
   }
 
+  const { data: owner } = await admin
+    .from('landlords')
+    .select('legal_first_name, legal_last_name, first_name, last_name')
+    .eq('id', request.landlord_id)
+    .maybeSingle();
+  const nameMatches = legalNameMatchesResolved(owner?.legal_first_name ?? owner?.first_name, owner?.legal_last_name ?? owner?.last_name, resolution.accountName);
+  const approvalNote = (body.reason ?? '').trim();
+  if (!nameMatches && approvalNote.length < MIN_APPROVAL_REASON_LENGTH) {
+    return json({ error: `The wallet name does not match the landlord's legal name. Enter a reason of at least ${MIN_APPROVAL_REASON_LENGTH} characters to approve.`, code: 'name_mismatch_reason_required' }, 400);
+  }
+
   const created = await createSubaccount({
     businessName: resolution.accountName,
     bankCode: resolution.bankCode,
@@ -92,12 +104,21 @@ Deno.serve(async (req) => {
     return json({ error: `Paystack could not create the payout account: ${created.error}. Nothing was changed.`, code: 'subaccount_failed' }, 502);
   }
 
+  if (!nameMatches) {
+    const { error: noteError } = await admin.from('payout_change_requests').update({ approval_note: approvalNote }).eq('id', request.id);
+    if (noteError) {
+      console.error('Could not store the approval reason', { requestId: request.id, subaccount: created.code, noteError });
+      return json({ error: 'Could not save the approval reason. Nothing was approved. Please try again.' }, 500);
+    }
+  }
+
   const { data, error } = await admin.rpc('approve_payout_request', {
     p_request_id: request.id,
     p_admin_id: adminId,
     p_subaccount_code: created.code,
   });
   if (error) {
+    if (!nameMatches) await admin.from('payout_change_requests').update({ approval_note: null }).eq('id', request.id);
     if (error.code === 'CR001') return json({ error: error.message }, 400);
     console.error('approve_payout_request failed', { requestId: request.id, subaccount: created.code, error });
     return json({ error: 'Could not save the decision. Please try again.' }, 500);

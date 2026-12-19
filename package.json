@@ -11,7 +11,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "node rentBalance.test.ts && node rentReminders.test.ts && node paymentEmails.test.ts",
+    "test": "node rentBalance.test.ts && node rentReminders.test.ts && node paymentEmails.test.ts && node nameMatch.test.ts",
     "build:legal": "node scripts/build-legal-pages.ts"
   },
   "dependencies": {

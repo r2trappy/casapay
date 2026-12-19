@@ -18,6 +18,7 @@ import { Manrope_400Regular, Manrope_500Medium, Manrope_600SemiBold, Manrope_700
 import { supabase } from './supabase';
 import { authErrorMessage } from './authErrors';
 import { supabaseErrorMessage, edgeFunctionErrorMessage } from './supabaseErrors';
+import { legalNameMatchesResolved, MIN_APPROVAL_REASON_LENGTH } from './supabase/functions/_shared/nameMatch';
 import { evaluatePassword, PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH, STRENGTH_LABELS } from './passwordPolicy';
 import { LEGAL_DOCS, type LegalDocKind } from './legal';
 import { computeTotalOwed, computeOverdueMonths, paidMonthsAtOrAboveRent, getMonthsBack, getCurrentMonthStart, formatMonthLabel, HISTORY_MONTHS_LOOKBACK, type OwedBreakdown } from './rentBalance';
@@ -360,6 +361,7 @@ function AppScreens() {
   const [adminBusyId, setAdminBusyId] = useState<string | null>(null);
   const [adminRejectingId, setAdminRejectingId] = useState<string | null>(null);
   const [adminReason, setAdminReason] = useState('');
+  const [adminApprovingId, setAdminApprovingId] = useState<string | null>(null);
 
   const [verifyRole, setVerifyRole] = useState<'tenant' | 'landlord' | null>(null);
   const [verifyCardNumber, setVerifyCardNumber] = useState('');
@@ -984,6 +986,7 @@ function AppScreens() {
     }
     setAdminQueue(prev => prev.filter(x => x.landlord_id !== landlordIdToReview));
     setAdminRejectingId(null);
+    setAdminApprovingId(null);
     setAdminReason('');
   };
 
@@ -1004,8 +1007,52 @@ function AppScreens() {
     }
     setAdminPayoutQueue(prev => prev.filter(x => x.request_id !== requestId));
     setAdminRejectingId(null);
+    setAdminApprovingId(null);
     setAdminReason('');
   };
+
+  const startMismatchApproval = (id: string) => {
+    setAdminApprovingId(id);
+    setAdminRejectingId(null);
+    setAdminReason('');
+    setAdminError('');
+  };
+
+  const renderNameWarning = (legalLabel: string, legalName: string, walletName: string) => (
+    <View style={{ backgroundColor: 'rgba(239,68,68,0.12)', borderWidth: 1, borderColor: COLORS.red, borderRadius: 12, padding: 12, marginBottom: 10 }}>
+      <Text style={{ color: COLORS.red, fontFamily: FONT_DISPLAY, fontSize: 14 }}>Name does not match</Text>
+      <Text style={{ color: COLORS.red, fontFamily: FONT_BODY, fontSize: 13, marginTop: 2 }}>
+        This wallet is registered to a different name than the landlord.
+      </Text>
+      <Text style={{ color: COLORS.text, fontFamily: FONT_BODY, fontSize: 13, marginTop: 6 }}>{legalLabel}: {legalName || 'not provided'}</Text>
+      <Text style={{ color: COLORS.text, fontFamily: FONT_BODY, fontSize: 13 }}>Wallet name: {walletName}</Text>
+    </View>
+  );
+
+  const renderMismatchConfirm = (busy: boolean, onConfirm: () => void) => (
+    <View style={{ marginTop: 12 }}>
+      <Text style={{ color: COLORS.red, fontFamily: FONT_BODY, fontSize: 13, marginBottom: 6 }}>
+        The names do not match. Type why you are approving anyway (at least {MIN_APPROVAL_REASON_LENGTH} characters). It is saved with the approval.
+      </Text>
+      <TextInput
+        style={[s.input, { fontSize: 14, minHeight: 70 }]}
+        placeholder="Reason for approving"
+        placeholderTextColor={COLORS.textMuted}
+        multiline
+        value={adminReason}
+        onChangeText={setAdminReason}
+      />
+      <Text style={{ color: COLORS.textMuted, fontFamily: FONT_BODY, fontSize: 12 }}>{adminReason.trim().length}/{MIN_APPROVAL_REASON_LENGTH}</Text>
+      <View style={{ flexDirection: 'row', gap: 10, marginTop: 10 }}>
+        <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0 }, (busy || adminReason.trim().length < MIN_APPROVAL_REASON_LENGTH) && s.buttonDisabled]} disabled={busy || adminReason.trim().length < MIN_APPROVAL_REASON_LENGTH} onPress={onConfirm}>
+          <Text style={s.buttonText}>{busy ? 'Saving…' : 'Confirm approve'}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0, backgroundColor: COLORS.surface3 }]} onPress={() => { setAdminApprovingId(null); setAdminReason(''); }}>
+          <Text style={[s.buttonText, { color: COLORS.text }]}>Cancel</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
 
   const recheckPayout = async (landlordIdToCheck: string) => {
     setAdminBusyId(landlordIdToCheck);
@@ -4096,8 +4143,11 @@ function AppScreens() {
           const docs = adminDocs[item.landlord_id];
           const busy = adminBusyId === item.landlord_id;
           const rejecting = adminRejectingId === item.landlord_id;
+          const approving = adminApprovingId === item.landlord_id;
+          const nameMismatch = !!item.payout_account_name && !legalNameMatchesResolved(item.legal_first_name, item.legal_last_name, item.payout_account_name);
           return (
-            <View key={item.landlord_id} style={{ marginHorizontal: 16, marginBottom: 16, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, borderRadius: 18, padding: 16 }}>
+            <View key={item.landlord_id} style={{ marginHorizontal: 16, marginBottom: 16, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: nameMismatch ? COLORS.red : COLORS.border, borderRadius: 18, padding: 16 }}>
+              {nameMismatch ? renderNameWarning('Legal name typed by the landlord', formatFullName(item.legal_first_name, item.legal_last_name), item.payout_account_name ?? '') : null}
               <Text style={{ color: COLORS.text, fontFamily: FONT_DISPLAY, fontSize: 16 }}>{formatFullName(item.legal_first_name, item.legal_last_name)}</Text>
               <Text style={{ color: COLORS.textMuted, fontFamily: FONT_BODY, fontSize: 12 }}>Name typed by the landlord</Text>
               <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13, marginTop: 4 }}>{item.email ?? 'No email'}</Text>
@@ -4152,12 +4202,14 @@ function AppScreens() {
                     </TouchableOpacity>
                   </View>
                 </View>
+              ) : approving ? (
+                renderMismatchConfirm(busy, () => reviewLandlord(item.landlord_id, 'approved'))
               ) : (
                 <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
-                  <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0 }, (busy || !item.payout_account_name) && s.buttonDisabled]} disabled={busy || !item.payout_account_name} onPress={() => reviewLandlord(item.landlord_id, 'approved')}>
+                  <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0 }, (busy || !item.payout_account_name) && s.buttonDisabled]} disabled={busy || !item.payout_account_name} onPress={() => (nameMismatch ? startMismatchApproval(item.landlord_id) : reviewLandlord(item.landlord_id, 'approved'))}>
                     <Text style={s.buttonText}>{busy ? 'Saving…' : 'Approve'}</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0, backgroundColor: COLORS.surface3 }]} disabled={busy} onPress={() => { setAdminRejectingId(item.landlord_id); setAdminReason(''); setAdminError(''); }}>
+                  <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0, backgroundColor: COLORS.surface3 }]} disabled={busy} onPress={() => { setAdminRejectingId(item.landlord_id); setAdminApprovingId(null); setAdminReason(''); setAdminError(''); }}>
                     <Text style={[s.buttonText, { color: COLORS.text }]}>Reject</Text>
                   </TouchableOpacity>
                 </View>
@@ -4173,9 +4225,12 @@ function AppScreens() {
         {adminPayoutQueue.map(item => {
           const busy = adminBusyId === item.request_id;
           const rejecting = adminRejectingId === item.request_id;
+          const approving = adminApprovingId === item.request_id;
           const onHold = new Date(item.hold_until).getTime() > nowMs;
+          const nameMismatch = !legalNameMatchesResolved(item.legal_first_name ?? item.first_name, item.legal_last_name ?? item.last_name, item.account_name);
           return (
-            <View key={item.request_id} style={{ marginHorizontal: 16, marginBottom: 16, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, borderRadius: 18, padding: 16 }}>
+            <View key={item.request_id} style={{ marginHorizontal: 16, marginBottom: 16, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: nameMismatch ? COLORS.red : COLORS.border, borderRadius: 18, padding: 16 }}>
+              {nameMismatch ? renderNameWarning('Landlord legal name', formatFullName(item.legal_first_name ?? item.first_name, item.legal_last_name ?? item.last_name), item.account_name) : null}
               <Text style={{ color: COLORS.text, fontFamily: FONT_DISPLAY, fontSize: 16 }}>{formatFullName(item.legal_first_name ?? item.first_name, item.legal_last_name ?? item.last_name)}</Text>
               <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13 }}>{item.email ?? 'No email'}</Text>
               <Text style={{ color: COLORS.amber, fontFamily: FONT_BODY, fontSize: 12, marginTop: 6 }}>{item.kind === 'change' ? 'CHANGE of payout details' : 'First payout details'}</Text>
@@ -4208,12 +4263,14 @@ function AppScreens() {
                     </TouchableOpacity>
                   </View>
                 </View>
+              ) : approving ? (
+                renderMismatchConfirm(busy, () => reviewPayout(item.request_id, 'approved'))
               ) : (
                 <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
-                  <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0 }, (busy || onHold) && s.buttonDisabled]} disabled={busy || onHold} onPress={() => reviewPayout(item.request_id, 'approved')}>
+                  <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0 }, (busy || onHold) && s.buttonDisabled]} disabled={busy || onHold} onPress={() => (nameMismatch ? startMismatchApproval(item.request_id) : reviewPayout(item.request_id, 'approved'))}>
                     <Text style={s.buttonText}>{busy ? 'Saving…' : onHold ? 'On hold' : 'Approve'}</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0, backgroundColor: COLORS.surface3 }]} disabled={busy} onPress={() => { setAdminRejectingId(item.request_id); setAdminReason(''); setAdminError(''); }}>
+                  <TouchableOpacity style={[s.button, { flex: 1, marginBottom: 0, backgroundColor: COLORS.surface3 }]} disabled={busy} onPress={() => { setAdminRejectingId(item.request_id); setAdminApprovingId(null); setAdminReason(''); setAdminError(''); }}>
                     <Text style={[s.buttonText, { color: COLORS.text }]}>Reject</Text>
                   </TouchableOpacity>
                 </View>

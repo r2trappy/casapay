@@ -78,3 +78,48 @@ Never ask a tenant to pay a second time because of a payout problem.
 ## Step 8: Keep a record
 
 Write down the payment id, the Paystack reference, the settlement reference, what went wrong, who you contacted and the date it was fixed. Keep it where you keep your other business records.
+
+## Old payout accounts (subaccounts) stay active after a change
+
+Every approved payout change creates a brand new Paystack subaccount for the landlord. The old subaccount is not edited, closed or deactivated. It stays active at Paystack, still pointing at the old mobile money number. CasaRentPay only starts using the new one for payments made after the approval.
+
+### Why the old ones must stay active
+
+A tenant's payment is tied to the subaccount that was in use when the tenant paid. Paystack settles it to that subaccount's number on the next working day. If you deactivate or close the old subaccount before its recent payments have settled, those settlements can fail or be held, and the landlord will not be paid.
+
+Leave an old subaccount active until all of these are true:
+
+- The last payment made to it is at least 3 working days old (add more days over weekends and public holidays).
+- Every settlement for it shows success in the Paystack dashboard.
+- No refund or dispute is open on any payment made to it.
+
+After that it is safe to deactivate in the Paystack dashboard. This is optional. An unused active subaccount does no harm, but it still points at the old number, so deactivating tidy ones keeps the list clean.
+
+### How to list them
+
+1. In the Supabase SQL editor, see every subaccount that has received a payment, which landlord it belongs to, and whether it is the current one:
+
+```
+select l.id as landlord_id,
+       coalesce(l.legal_first_name, l.first_name) || ' ' || coalesce(l.legal_last_name, l.last_name) as landlord,
+       p.subaccount_code,
+       p.subaccount_code = l.paystack_subaccount_code as is_current,
+       count(*) as payments,
+       min(p.created_at) as first_payment,
+       max(p.created_at) as last_payment
+from payments p
+join rooms r on r.id = p.room_id
+join properties pr on pr.id = r.property_id
+join landlords l on l.id = pr.landlord_id
+where p.subaccount_code is not null
+group by l.id, landlord, p.subaccount_code, is_current
+order by l.id, last_payment desc;
+```
+
+2. Any row with `is_current` false is an old subaccount. Its `last_payment` date tells you when it is safe to deactivate.
+3. Subaccounts that never received a payment do not show in that list. To see every subaccount, open the Subaccounts page in the Paystack dashboard. When a payout change is approved, you also get an email "Payout details approved" that names the new subaccount code. Keep those emails.
+4. To find which landlord a subaccount belongs to, look at its description in the Paystack dashboard. It reads "CasaRentPay landlord" followed by the landlord id.
+
+### If a payment went to an old subaccount
+
+Nothing is wrong. The money settles to the number that was approved at the time the tenant paid. If the landlord says the old number is closed, follow "Change the payout details safely" above and ask Paystack support to redirect the settlement before it is paid out.

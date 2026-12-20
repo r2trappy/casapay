@@ -1,6 +1,7 @@
-import { SupabaseClient } from 'npm:@supabase/supabase-js@2';
+import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { verifyTransaction } from './paystack.ts';
 import { sendEmail } from './email.ts';
+import { databaseOverpaymentReason, findOverpayment, isDuplicatePaidMonthError } from './monthGuard.ts';
 
 export const PENDING_HOLD_MINUTES = 15;
 export const PENDING_HARD_EXPIRY_MINUTES = 60;
@@ -13,9 +14,11 @@ export type PaymentRow = {
   flagged_at: string | null;
   created_at: string;
   subaccount_code?: string | null;
+  room_id?: string | number | null;
+  paid_for_month?: string | null;
 };
 
-export const PAYMENT_SELECT = 'id, amount, status, provider_transaction_id, flagged_at, created_at, subaccount_code';
+export const PAYMENT_SELECT = 'id, amount, status, provider_transaction_id, flagged_at, created_at, subaccount_code, room_id, paid_for_month';
 
 const toCedis = (pesewas: unknown): number | null => {
   const value = typeof pesewas === 'string' && pesewas.trim() !== '' ? Number(pesewas) : pesewas;
@@ -68,8 +71,13 @@ export async function reconcilePayment(supabase: SupabaseClient, row: PaymentRow
       await flagPayment(supabase, row, `Subaccount mismatch: Paystack reported ${returnedSubaccount}, expected ${row.subaccount_code}`);
       return 'flagged';
     }
+    const overpayment = await findOverpayment(supabase, row);
+    if (overpayment) {
+      await flagPayment(supabase, row, overpayment);
+      return 'flagged';
+    }
     const split = data.fees_split ?? null;
-    const { data: updated } = await supabase
+    const { data: updated, error: updateError } = await supabase
       .from('payments')
       .update({
         status: 'paid',
@@ -83,6 +91,10 @@ export async function reconcilePayment(supabase: SupabaseClient, row: PaymentRow
       .in('status', ['pending', 'failed'])
       .is('flagged_at', null)
       .select('id');
+    if (isDuplicatePaidMonthError(updateError)) {
+      await flagPayment(supabase, row, databaseOverpaymentReason(updateError?.message ?? ''));
+      return 'flagged';
+    }
     return updated && updated.length > 0 ? 'paid' : 'skipped';
   }
 

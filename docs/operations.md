@@ -1,0 +1,252 @@
+# CasaRentPay operations guide
+
+This is the day-to-day runbook. It covers approvals, flagged payments, payouts, key rotation, logs and the expiry job, and incidents. It matches `main` as of 20 December 2026. Two related runbooks go into more detail:
+
+- [refunds-and-disputes.md](refunds-and-disputes.md): refunds, split refunds and chargebacks
+- [settlement-failures.md](settlement-failures.md): a landlord says they were not paid, failed settlements, and old subaccounts
+
+Production project: Supabase project ref `uxigwsuhfcqdxdascpor`. Edge Functions live at `https://uxigwsuhfcqdxdascpor.functions.supabase.co/<function-name>`.
+
+## 1. Approving and rejecting landlords
+
+A landlord cannot receive rent until you approve them. `paystack-initiate-payment` refuses a charge unless the landlord is `approved`, not deleted, has `payout_status = 'active'` and has a Paystack subaccount. Otherwise the tenant sees that the landlord is not approved, or has not set up payouts yet.
+
+### Who can review
+
+Only accounts whose row in `public.profiles` has `role = 'admin'`. When an admin signs in, the app opens the admin screens. No migration creates admins. To add one, set the role on that person's `profiles` row in the Supabase SQL editor and record who you added and why.
+
+### What a landlord submits
+
+- Ghana Card number, front photo and back photo
+- a selfie
+- proof of ownership or authority to let
+- their legal first and last name, exactly as on the Ghana Card
+- a payout mobile money network (MTN, Vodafone or AirtelTigo) and number
+
+Their `kyc_status` moves to `pending` and they appear under **Landlord approvals**.
+
+### How to review
+
+1. Open **Landlord approvals** and press **Refresh**.
+2. Press **View documents (logged)**. Each view is written to the admin audit log. The links expire after 5 minutes, so press it again if they stop opening.
+3. The Ghana Card number is masked. Press **Show full number (logged)** only if you need it, for example to compare it with the card photo. That is also logged.
+4. Check that:
+   - the Ghana Card photos are readable and match the number
+   - the selfie is the same person as the card photo
+   - the ownership or authority document names this person or business and the property
+   - the Paystack name for the payout number matches the legal name. Paystack looks the name up from the mobile money network. The card shows **Name does not match** when it differs from the legal name the landlord typed.
+5. Decide:
+   - **Approve.** The server checks the payout number with Paystack again. If the wallet name does not match the legal name, you must type a reason of at least 10 characters (for example "Wallet is in maiden name, matches card photo"). It then creates the landlord's Paystack subaccount, records the approval and sets `payout_status` to `active`. The landlord can receive rent from that moment.
+   - **Check the number again.** Use this when the Paystack lookup failed or is old. It only refreshes the Paystack name.
+   - **Reject.** You must type a reason. The landlord sees it, so write what they need to fix ("Selfie is blurred, please retake it in good light"). They can correct it and submit again.
+
+### What happens after a decision
+
+- `landlords.kyc_status` becomes `approved` or `rejected`, with `kyc_reviewed_at` and `kyc_reviewed_by` set.
+- A row goes into `landlord_verification_audit`, and document views and card reveals go into `admin_audit_log`. These are the audit trail, so never edit or delete them. The database blocks changes to `admin_audit_log`.
+- The landlord is emailed through Resend. If the email fails, the decision still stands. Check the `review-landlord` logs (section 5).
+- If approval fails with "Paystack could not create the payout account", nothing was approved. Fix the cause (usually the number or network) and approve again.
+- In the rare case that approval succeeded but the logs say "Could not activate payouts - set payout_status manually", check that the landlord's `paystack_subaccount_code` is set, then set `payout_status = 'active'` and `payout_activated_at = now()` on that landlord.
+
+### When the payout number will not resolve
+
+Common causes are a typo, the wrong network, or a number not registered for mobile money. Reject with a reason asking the landlord to check the number and network and resubmit. Do not approve someone whose payout name you could not confirm.
+
+### Payout detail changes
+
+A landlord who is already approved changes their payout number in the app under Payouts. The request appears under **Payout details to review**, and both of you get an email. It can only be approved after a 24-hour safety hold. If the landlord did not ask for the change, reject it and contact them on a number you already know. Approving it creates a new subaccount, which is used for payments from then on. See [settlement-failures.md](settlement-failures.md) for why the old subaccount stays active.
+
+## 2. Flagged payments
+
+### What a flagged payment is
+
+A payment is **flagged** when Paystack says it succeeded but something does not match. Every success is checked again with Paystack's Verify API, and the amount and currency in the webhook body are never trusted. The `flag_reason` tells you which check failed:
+
+| `flag_reason` starts with     | Meaning                                                                                                                                    |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Amount mismatch`             | Paystack collected more or less than the expected amount (compared exactly, in pesewas)                                                    |
+| `Currency mismatch`           | the currency was not `GHS`, or none was reported                                                                                           |
+| `Paystack returned reference` | Paystack answered for a different reference                                                                                                |
+| `Subaccount mismatch`         | the money was split to a different landlord subaccount from the one on the payment                                                         |
+| `duplicate_paid_month`        | marking it paid would take the room's month over the rent, usually a second payment from a parallel attempt. The database blocks this too. |
+
+When a payment is flagged:
+
+- `flagged_at` and `flag_reason` are set and `status` is left as it was (usually `pending`)
+- one email goes to `ADMIN_NOTIFY_EMAIL` with the payment id, reference, expected amount and reason
+- the payment counts as neither paid nor pending. It does not reduce what the tenant owes, does not block them from paying again, and the 5-minute expiry job skips it. It waits for you.
+
+The tenant's payment history keeps showing it as pending until you resolve it.
+
+### What to do
+
+1. Open **Payments to review** in the admin screen. It lists flagged payments, failed payments, and payments pending for more than 15 minutes. You can also use SQL:
+
+   ```sql
+   select id, tenant_id, room_id, amount, status, paid_for_month, provider_transaction_id,
+          subaccount_code, flag_reason, flagged_at, created_at
+   from public.payments
+   where flagged_at is not null and status = 'pending'
+   order by flagged_at;
+   ```
+
+2. In the Paystack dashboard, go to **Transactions**, search for the `provider_transaction_id` and note what was actually collected, the currency, and where the split went.
+3. Choose one of these, and always add a note so the reason stays on the row:
+   - **Money was collected but should not be kept** (wrong amount, wrong currency, wrong subaccount, or a month paid twice): refund it by following [refunds-and-disputes.md](refunds-and-disputes.md), then mark the row failed. A failed row keeps its `flagged_at` as a record.
+
+     ```sql
+     update public.payments
+     set status = 'failed', note = coalesce(note || ' | ', '') || 'Flag resolved <date>: refunded, Paystack refund ref <ref>, <why>'
+     where id = '<payment id>' and flagged_at is not null;
+     ```
+
+   - **Accept what was collected:** only when it went to the right landlord in GHS and does not take the month over the rent, for example a small underpayment you choose to count. Set `amount` to what Paystack actually collected (in cedis), mark it paid and clear `flagged_at`. If the month would go over the rent, the database rejects the update with code `CR002`. Refund it instead.
+
+     ```sql
+     update public.payments
+     set status = 'paid', paid_at = now(), amount = <amount actually collected in cedis>, flagged_at = null,
+         note = coalesce(note || ' | ', '') || 'Flag resolved <date>: accepted as collected, was: ' || flag_reason
+     where id = '<payment id>' and flagged_at is not null;
+     ```
+
+     You must clear `flagged_at`. The server only counts unflagged rows when it works out what a tenant still owes. A row that is `paid` but still flagged counts in the app but not on the server, so the tenant could be charged again. `flag_reason` stays on the row as the record. Receipt emails may not go out for a payment you accept by hand, so tell the tenant and landlord yourself.
+
+   - **Nothing was collected** (Paystack shows failed or abandoned): mark it failed as in the first option, with no refund.
+
+4. Many flags at once are an incident (section 6). They usually mean something changed at Paystack or in our charge code.
+
+## 3. Payouts to landlords
+
+Payouts are live through Paystack subaccounts. The old manual withdrawal requests are gone.
+
+- When a landlord is approved, a Paystack subaccount is created for their verified mobile money number (section 1).
+- Each rent charge is sent with that subaccount. Paystack splits it when it is collected: the platform fee (`PLATFORM_FEE_PERCENT`, currently 1.5%) goes to CasaRentPay, and the rest goes to the landlord's subaccount. `PAYSTACK_FEE_BEARER` decides whose side Paystack's own fee comes from. The payment row records `subaccount_code` and `platform_fee`, and after verification `paystack_fee`, `platform_share` and `landlord_share`.
+- Paystack pays the landlord's share to their mobile money number on the next working day. "Paid" in the app means the tenant's payment succeeded, not that the landlord already has the money.
+- After a payment is confirmed, the landlord gets a "Rent received" email and the tenant gets a receipt.
+
+If a landlord says they were not paid, follow [settlement-failures.md](settlement-failures.md). For refunds, including who pays for what on a split payment, follow [refunds-and-disputes.md](refunds-and-disputes.md). Never pay a landlord or refund a tenant from a personal account.
+
+`PLATFORM_FEE_PERCENT` must be between 0 and 50, and `PAYSTACK_FEE_BEARER` must be `account` or `subaccount`. If either is set wrongly, every payment attempt fails with "Payments are temporarily unavailable", and the logs say which setting is invalid.
+
+## 4. Rotating keys
+
+Edge Function secrets live in Supabase, not in Git or Vercel. Set them with the Supabase CLI while logged in and linked to the production project. `supabase secrets list` shows names only, never values. Functions read a new secret value immediately, with no redeploy.
+
+### Paystack secret key
+
+The secret key is used for charges, Verify, payout lookups, creating subaccounts and checking every webhook signature. Rotating it does not affect existing subaccounts.
+
+During a rotation there is a short window where webhooks signed with the new key are rejected (401) until the new key is set. Paystack retries failed webhooks, and the 5-minute expiry job re-checks pending payments, so no payment is lost. Do it at a quiet time anyway.
+
+1. In the Paystack dashboard, go to **Settings → API Keys & Webhooks** and generate a new live secret key.
+2. Set it straight away:
+
+   ```bash
+   supabase secrets set PAYSTACK_SECRET_KEY=sk_live_...
+   ```
+
+3. Check it works. Press **Check the number again** on any landlord in the approval queue (the Paystack name should load), or make a small real payment.
+4. On the same Paystack page, confirm the webhook URL is still `https://uxigwsuhfcqdxdascpor.functions.supabase.co/paystack-webhook`.
+5. Remove the old key from anywhere it was copied, such as a password manager or a local `.env`.
+
+The app itself holds no Paystack key, so Vercel needs no change.
+
+### Resend API key
+
+1. In Resend, go to **API Keys** and create a new key with sending access, limited to the `casarentpay.app` domain if offered.
+2. Set it:
+
+   ```bash
+   supabase secrets set RESEND_API_KEY=re_...
+   ```
+
+3. Check it works by triggering any email, such as a payment receipt or a landlord decision, then look for `Resend rejected email` in the logs (section 5).
+4. Delete the old key in Resend.
+
+If emails stop with `RESEND_API_KEY is not set` in the logs, the secret was removed or misspelled.
+
+### Cron secret (for reference)
+
+The scheduled jobs send the header `x-cron-secret`, read from the Vault secret `cron_secret_send_rent_reminders`. The functions compare it with the `CRON_SECRET` function secret. To rotate it, change both to the same new value:
+
+```sql
+select vault.update_secret(
+  (select id from vault.secrets where name = 'cron_secret_send_rent_reminders'),
+  '<new value>'
+);
+```
+
+```bash
+supabase secrets set CRON_SECRET=<new value>
+```
+
+If the two differ, every job returns 401 and does nothing.
+
+## 5. Checking logs and the 5-minute expiry job
+
+### Edge Function logs
+
+In the Supabase dashboard, open **Edge Functions**, choose the function, then **Logs** (console output) or **Invocations** (each request and its status code). Useful messages:
+
+| Function                    | Look for                                                                              |
+| --------------------------- | ------------------------------------------------------------------------------------- |
+| `paystack-webhook`          | 401 responses after a key change; `Paystack verify failed` (503, Paystack will retry) |
+| any payment function        | `Payment flagged` with the payment id and reason                                      |
+| `paystack-initiate-payment` | `PLATFORM_FEE_PERCENT is invalid`, `PAYSTACK_FEE_BEARER is invalid`                   |
+| `expire-pending-payments`   | `Could not load pending payments`, `Reconcile failed`                                 |
+| `review-landlord`           | `Subaccount creation failed`, `Could not activate payouts`, `review_landlord failed`  |
+| anything that sends email   | `RESEND_API_KEY is not set`, `Resend rejected email`, `Email send failed`             |
+
+### The expiry job
+
+`expire-pending-payments` runs every 5 minutes (pg_cron job `expire-pending-payments-5min`). Each run takes up to 50 payments, oldest first, that are `pending`, not flagged, have a Paystack reference and are older than 15 minutes. It asks Paystack about each one:
+
+- success that passes every check: marked **paid**, and the receipt emails are sent
+- success that fails a check: **flagged** (section 2)
+- failed, abandoned or reversed at Paystack: marked **failed**
+- reference Paystack has never seen: marked **failed**
+- still in progress at Paystack: left pending until 60 minutes old, then marked **failed**
+- Paystack cannot be reached: left pending and counted as an error, then tried again next run, whatever its age
+
+Each run returns counts, for example `{"checked":3,"paid":1,"failed":2,"flagged":0,"still_pending":0,"skipped":0,"errors":0}`. You can see them under **Invocations**.
+
+To confirm the schedule is running:
+
+```sql
+select jobid, jobname, schedule, active from cron.job where jobname = 'expire-pending-payments-5min';
+
+select status, return_message, start_time, end_time
+from cron.job_run_details
+where jobid = (select jobid from cron.job where jobname = 'expire-pending-payments-5min')
+order by start_time desc limit 12;
+
+select id, status_code, content, created
+from net._http_response
+order by created desc limit 12;
+```
+
+`cron.job_run_details` only shows that the HTTP request was queued. `net._http_response` shows what the function answered. A 401 there means the cron secret is out of sync. A 500 means the payments table could not be read.
+
+If a payment has been pending and unflagged for more than an hour, the job is not running or Paystack is down:
+
+```sql
+select count(*) from public.payments
+where status = 'pending' and flagged_at is null and created_at < now() - interval '1 hour';
+```
+
+The daily SMS reminders (`send-rent-reminders-daily`, 09:00 UTC) can be checked the same way.
+
+## 6. Incident checklist
+
+Use this when payments look wrong, many are flagged, tenants say they were charged but the app did not update, landlords say they were not paid, or a key may have leaked.
+
+1. **Contain.** If a key may have leaked, rotate it now (section 4). If charges are going wrong, stop new charges for the affected landlords by setting their `payout_status` to `pending_approval`. Set it back to `active` once fixed. Do not delete any data.
+2. **Look.**
+   - Edge Function logs for `paystack-webhook`, `paystack-initiate-payment` and `expire-pending-payments`
+   - **Payments to review**
+   - the Paystack dashboard for the affected references and settlements
+   - the SQL in sections 2 and 5
+3. **Compare.** For each affected payment, compare what Paystack collected and split with the `payments` row. Paystack is the source of truth for money.
+4. **Fix the records** as in section 2. Put a note on every row you change, and never delete rows.
+5. **Tell people.** Contact affected tenants and landlords, and refund through Paystack ([refunds-and-disputes.md](refunds-and-disputes.md)).
+6. **Write it up.** Record the date, what happened, the impact (people and GHS), the cause, what you changed and what will stop it happening again. Keep the write-up with the other docs in `docs/`.

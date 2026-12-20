@@ -6,11 +6,17 @@ import { legalNameMatchesResolved, MIN_APPROVAL_REASON_LENGTH } from '../../supa
 import { COLORS, FONT_DISPLAY, FONT_BODY, FONT_BODY_REGULAR } from '../theme';
 import { formatFullName } from '../format';
 import { s } from './styles';
+import { hasAdminPermission } from './permissions';
+import { maskGhanaCard } from './mask';
+import StatusBadge, { type BadgeStatus } from './components/StatusBadge';
 import type { AdminPaymentReview, AdminPayoutRequest, AdminPending } from './types';
 
-type Props = { onSignOut: () => void };
+type Props = { role: string | null; onSignOut: () => void };
 
-export default function AdminApp({ onSignOut }: Props) {
+export default function AdminApp({ role, onSignOut }: Props) {
+  const canReviewLandlords = hasAdminPermission(role, 'review_landlords');
+  const canReviewPayouts = hasAdminPermission(role, 'review_payouts');
+  const canViewPayments = hasAdminPermission(role, 'view_payments');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [adminQueue, setAdminQueue] = useState<AdminPending[]>([]);
   const [adminLoading, setAdminLoading] = useState(true);
@@ -198,6 +204,12 @@ export default function AdminApp({ onSignOut }: Props) {
     setAdminBusyId(null);
   };
 
+  if (!hasAdminPermission(role, 'access_admin')) return null;
+
+  const queue = canReviewLandlords ? adminQueue : [];
+  const payoutQueue = canReviewPayouts ? adminPayoutQueue : [];
+  const paymentsToReview = canViewPayments ? adminPayments : [];
+
   return (
     <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ paddingBottom: 40, paddingTop: 40 }}>
       <View style={s.dashHeader}>
@@ -211,10 +223,10 @@ export default function AdminApp({ onSignOut }: Props) {
       </View>
       {adminError ? <Text style={[s.errorText, { marginHorizontal: 16 }]}>{adminError}</Text> : null}
       {adminLoading ? <ActivityIndicator color={COLORS.emerald} style={{ marginTop: 24 }} /> : null}
-      {!adminLoading && adminQueue.length === 0 ? (
+      {!adminLoading && queue.length === 0 ? (
         <Text style={[s.subtitle, { marginHorizontal: 24 }]}>No landlords are waiting for approval.</Text>
       ) : null}
-      {adminQueue.map(item => {
+      {queue.map(item => {
         const docs = adminDocs[item.landlord_id];
         const busy = adminBusyId === item.landlord_id;
         const rejecting = adminRejectingId === item.landlord_id;
@@ -223,11 +235,16 @@ export default function AdminApp({ onSignOut }: Props) {
         return (
           <View key={item.landlord_id} style={{ marginHorizontal: 16, marginBottom: 16, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: nameMismatch ? COLORS.red : COLORS.border, borderRadius: 18, padding: 16 }}>
             {nameMismatch ? renderNameWarning('Legal name typed by the landlord', formatFullName(item.legal_first_name, item.legal_last_name), item.payout_account_name ?? '') : null}
-            <Text style={{ color: COLORS.text, fontFamily: FONT_DISPLAY, fontSize: 16 }}>{formatFullName(item.legal_first_name, item.legal_last_name)}</Text>
+            <View style={{ marginBottom: 8 }}><StatusBadge status="pending" /></View>
             <Text style={{ color: COLORS.textMuted, fontFamily: FONT_BODY, fontSize: 12 }}>Name typed by the landlord</Text>
+            {formatFullName(item.legal_first_name, item.legal_last_name) ? (
+              <Text style={{ color: COLORS.text, fontFamily: FONT_DISPLAY, fontSize: 16 }}>{formatFullName(item.legal_first_name, item.legal_last_name)}</Text>
+            ) : (
+              <Text style={{ color: COLORS.red, fontFamily: FONT_DISPLAY, fontSize: 16 }}>No legal name submitted</Text>
+            )}
             <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13, marginTop: 4 }}>{item.email ?? 'No email'}</Text>
             <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13 }}>{item.phone || 'No phone'}</Text>
-            <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13 }}>Ghana Card: {item.ghana_card_number}</Text>
+            <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13 }}>Ghana Card: {maskGhanaCard(item.ghana_card_number)}</Text>
             <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13, marginTop: 6 }}>Payout: {item.payout_network} {item.payout_momo_number}</Text>
             {item.payout_account_name ? (
               <Text style={{ color: COLORS.emerald, fontFamily: FONT_DISPLAY, fontSize: 14 }}>Paystack name: {item.payout_account_name}</Text>
@@ -294,10 +311,10 @@ export default function AdminApp({ onSignOut }: Props) {
       })}
 
       <Text style={[s.sectionTitle, { marginTop: 12 }]}>Payout details to review</Text>
-      {adminPayoutQueue.length === 0 ? (
+      {payoutQueue.length === 0 ? (
         <Text style={[s.subtitle, { marginHorizontal: 24 }]}>No payout changes are waiting.</Text>
       ) : null}
-      {adminPayoutQueue.map(item => {
+      {payoutQueue.map(item => {
         const busy = adminBusyId === item.request_id;
         const rejecting = adminRejectingId === item.request_id;
         const approving = adminApprovingId === item.request_id;
@@ -308,7 +325,11 @@ export default function AdminApp({ onSignOut }: Props) {
             {nameMismatch ? renderNameWarning('Landlord legal name', formatFullName(item.legal_first_name ?? item.first_name, item.legal_last_name ?? item.last_name), item.account_name) : null}
             <Text style={{ color: COLORS.text, fontFamily: FONT_DISPLAY, fontSize: 16 }}>{formatFullName(item.legal_first_name ?? item.first_name, item.legal_last_name ?? item.last_name)}</Text>
             <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13 }}>{item.email ?? 'No email'}</Text>
-            <Text style={{ color: COLORS.amber, fontFamily: FONT_BODY, fontSize: 12, marginTop: 6 }}>{item.kind === 'change' ? 'CHANGE of payout details' : 'First payout details'}</Text>
+            <View style={{ marginTop: 6, flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+              <StatusBadge status="pending" />
+              {onHold ? <StatusBadge status="on_hold" /> : null}
+              <Text style={{ color: COLORS.amber, fontFamily: FONT_BODY, fontSize: 12 }}>{item.kind === 'change' ? 'CHANGE of payout details' : 'First payout details'}</Text>
+            </View>
             <Text style={{ color: COLORS.emerald, fontFamily: FONT_DISPLAY, fontSize: 14, marginTop: 4 }}>New: {item.network} {item.momo_number}</Text>
             <Text style={{ color: COLORS.emerald, fontFamily: FONT_BODY, fontSize: 13 }}>Paystack name: {item.account_name}</Text>
             {item.kind === 'change' ? (
@@ -356,17 +377,17 @@ export default function AdminApp({ onSignOut }: Props) {
 
       <Text style={[s.sectionTitle, { marginTop: 12 }]}>Payments to review</Text>
       {adminPaymentsError ? <Text style={[s.errorText, { marginHorizontal: 16 }]}>{adminPaymentsError}</Text> : null}
-      {!adminPaymentsError && adminPayments.length === 0 ? (
+      {!adminPaymentsError && paymentsToReview.length === 0 ? (
         <Text style={[s.subtitle, { marginHorizontal: 24 }]}>No flagged, failed or stuck payments.</Text>
       ) : null}
-      {adminPayments.map(item => {
+      {paymentsToReview.map(item => {
         const money = (value: number | string | null) => (value === null || value === undefined ? 'n/a' : `GH₵${Number(value).toFixed(2)}`);
         const label = item.flagged_at ? 'Flagged' : item.status === 'failed' ? 'Failed' : 'Pending over 15 minutes';
-        const labelColor = item.flagged_at || item.status === 'failed' ? COLORS.red : COLORS.textSecondary;
+        const badgeStatus: BadgeStatus = item.flagged_at ? 'flagged' : item.status === 'failed' ? 'failed' : 'stuck';
         const line = { color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13 } as const;
         return (
           <View key={item.payment_id} style={{ marginHorizontal: 16, marginBottom: 12, backgroundColor: COLORS.surface, borderWidth: 1, borderColor: COLORS.border, borderRadius: 18, padding: 16 }}>
-            <Text style={{ color: labelColor, fontFamily: FONT_DISPLAY, fontSize: 14 }}>{label}</Text>
+            <StatusBadge status={badgeStatus} label={label} />
             <Text style={{ color: COLORS.text, fontFamily: FONT_DISPLAY, fontSize: 18, marginTop: 2 }}>{money(item.amount)}</Text>
             <Text style={line}>{new Date(item.created_at).toLocaleString('en-GB', { timeZone: 'Africa/Accra' })}</Text>
             <Text style={[line, { marginTop: 6 }]}>Status: {item.status}</Text>

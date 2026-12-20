@@ -3904,7 +3904,7 @@ function AppScreens() {
   }
 
   if (screen === 'adminReview' && isAdmin) {
-    return <AdminApp onSignOut={handleSignOut} />;
+    return <AdminApp role={isAdmin ? 'admin' : null} onSignOut={handleSignOut} />;
   }
 
 }

@@ -17,7 +17,10 @@ export default function AdminApp({ role, onSignOut }: Props) {
   const canReviewLandlords = hasAdminPermission(role, 'review_landlords');
   const canReviewPayouts = hasAdminPermission(role, 'review_payouts');
   const canViewPayments = hasAdminPermission(role, 'view_payments');
+  const canViewDocuments = hasAdminPermission(role, 'view_documents');
+  const canRevealCard = hasAdminPermission(role, 'reveal_ghana_card');
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [revealedCards, setRevealedCards] = useState<Record<string, string>>({});
   const [adminQueue, setAdminQueue] = useState<AdminPending[]>([]);
   const [adminLoading, setAdminLoading] = useState(true);
   const [adminError, setAdminError] = useState('');
@@ -86,21 +89,38 @@ export default function AdminApp({ role, onSignOut }: Props) {
 
   const viewAdminDocuments = async (item: AdminPending) => {
     setAdminError('');
-    const entries: [string, string][] = [
-      ['Ghana Card front', item.card_front_path],
-      ['Ghana Card back', item.card_back_path],
-      ['Selfie', item.selfie_path],
-      ['Proof of ownership / authority to let', item.document_path],
-    ];
-    const { data, error } = await supabase.storage.from('kyc-documents').createSignedUrls(entries.map(e => e[1]), 300);
-    if (error || !data) {
-      setAdminError(supabaseErrorMessage(error, 'Could not open the documents.'));
+    const { data, error } = await supabase.functions.invoke('admin-landlord-documents', {
+      body: { landlordId: item.landlord_id },
+    });
+    if (error || !data?.documents) {
+      setAdminError(await edgeFunctionErrorMessage(error, 'Could not open the documents.'));
       return;
     }
-    const links = data
-      .map((d, i) => ({ label: entries[i][0], url: d.signedUrl ?? '' }))
-      .filter(l => l.url);
+    const links = (data.documents as { label: string; url: string }[]).filter(l => l.url);
     setAdminDocs(prev => ({ ...prev, [item.landlord_id]: links }));
+  };
+
+  const revealGhanaCard = async (landlordIdToReveal: string) => {
+    setAdminError('');
+    const { data, error } = await supabase.rpc('admin_reveal_ghana_card', { p_landlord_id: landlordIdToReveal });
+    if (error || typeof data !== 'string') {
+      setAdminError(supabaseErrorMessage(error, 'Could not show the Ghana Card number.'));
+      return;
+    }
+    setRevealedCards(prev => ({ ...prev, [landlordIdToReveal]: data }));
+    setTimeout(() => {
+      setRevealedCards(prev => {
+        const { [landlordIdToReveal]: _removed, ...rest } = prev;
+        return rest;
+      });
+    }, 30000);
+  };
+
+  const hideGhanaCard = (landlordIdToHide: string) => {
+    setRevealedCards(prev => {
+      const { [landlordIdToHide]: _removed, ...rest } = prev;
+      return rest;
+    });
   };
 
   const reviewLandlord = async (landlordIdToReview: string, decision: 'approved' | 'rejected') => {
@@ -244,7 +264,22 @@ export default function AdminApp({ role, onSignOut }: Props) {
             )}
             <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13, marginTop: 4 }}>{item.email ?? 'No email'}</Text>
             <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13 }}>{item.phone || 'No phone'}</Text>
-            <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13 }}>Ghana Card: {maskGhanaCard(item.ghana_card_number)}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13 }}>
+                Ghana Card: {revealedCards[item.landlord_id] ?? maskGhanaCard(item.ghana_card_number)}
+              </Text>
+              {canRevealCard ? (
+                revealedCards[item.landlord_id] ? (
+                  <TouchableOpacity onPress={() => hideGhanaCard(item.landlord_id)}>
+                    <Text style={{ color: COLORS.emerald, fontFamily: FONT_BODY, fontSize: 13 }}>Hide</Text>
+                  </TouchableOpacity>
+                ) : (
+                  <TouchableOpacity onPress={() => revealGhanaCard(item.landlord_id)}>
+                    <Text style={{ color: COLORS.emerald, fontFamily: FONT_BODY, fontSize: 13 }}>Show full number (logged)</Text>
+                  </TouchableOpacity>
+                )
+              ) : null}
+            </View>
             <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 13, marginTop: 6 }}>Payout: {item.payout_network} {item.payout_momo_number}</Text>
             {item.payout_account_name ? (
               <Text style={{ color: COLORS.emerald, fontFamily: FONT_DISPLAY, fontSize: 14 }}>Paystack name: {item.payout_account_name}</Text>
@@ -269,11 +304,11 @@ export default function AdminApp({ role, onSignOut }: Props) {
                 ))}
                 <Text style={{ color: COLORS.textMuted, fontFamily: FONT_BODY_REGULAR, fontSize: 11 }}>Links expire after 5 minutes.</Text>
               </View>
-            ) : (
+            ) : canViewDocuments ? (
               <TouchableOpacity style={{ marginTop: 10 }} onPress={() => viewAdminDocuments(item)}>
-                <Text style={{ color: COLORS.emerald, fontFamily: FONT_BODY, fontSize: 14 }}>View documents</Text>
+                <Text style={{ color: COLORS.emerald, fontFamily: FONT_BODY, fontSize: 14 }}>View documents (logged)</Text>
               </TouchableOpacity>
-            )}
+            ) : null}
 
             {rejecting ? (
               <View style={{ marginTop: 12 }}>

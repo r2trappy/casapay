@@ -1,3 +1,5 @@
+import { toPesewas } from './monthGuard.ts';
+
 export type ReminderKind = 'due_in_7' | 'due_in_3' | 'due_tomorrow' | 'due_today' | 'overdue_2' | 'overdue_4';
 
 export type CalendarDay = { year: number; month: number; day: number };
@@ -44,7 +46,13 @@ const monthName = (d: CalendarDay) =>
 
 const longDate = (d: CalendarDay) => `${d.day} ${monthName(d)} ${d.year}`;
 
-const cedis = (amount: number) => `GH₵${Math.round(amount * 100) / 100}`;
+const cedis = (pesewas: number) => `GH₵${pesewas / 100}`;
+
+export function maskEmail(address: string): string {
+  const at = address.lastIndexOf('@');
+  if (at < 1) return '***';
+  return `${address[0]}***${address.slice(at)}`;
+}
 
 export function accraMonthOf(isoTimestamp: string): string {
   const d = accraDay(new Date(isoTimestamp));
@@ -55,8 +63,8 @@ export function planReminderEmail(params: {
   occasion: ReminderOccasion;
   email: string | null | undefined;
   firstName: string | null | undefined;
-  rentAmount: number;
-  paidForMonth: number;
+  rentAmount: unknown;
+  paidPesewas: number;
   roomLabel: string;
   propertyName: string;
   roomAssignedAt: string | null | undefined;
@@ -65,8 +73,9 @@ export function planReminderEmail(params: {
   const to = params.email?.trim();
   if (!to || !to.includes('@')) return null;
   if (!params.roomAssignedAt || accraMonthOf(params.roomAssignedAt) > occasion.month) return null;
-  if (!(params.rentAmount > 0)) return null;
-  const remaining = Math.round((params.rentAmount - params.paidForMonth) * 100) / 100;
+  const rentPesewas = toPesewas(params.rentAmount);
+  if (!(rentPesewas > 0)) return null;
+  const remaining = rentPesewas - params.paidPesewas;
   if (remaining <= 0) return null;
 
   const amount = cedis(remaining);
@@ -86,8 +95,8 @@ export function planReminderEmail(params: {
   const name = params.firstName?.trim();
   const greeting = name && name !== 'New User' ? `Hello ${name},` : 'Hello,';
   const partial =
-    params.paidForMonth > 0
-      ? `\n\nYou have already paid ${cedis(params.paidForMonth)} of ${cedis(params.rentAmount)} for ${forMonth}.`
+    params.paidPesewas > 0
+      ? `\n\nYou have already paid ${cedis(params.paidPesewas)} of ${cedis(rentPesewas)} for ${forMonth}.`
       : '';
 
   const text = `${greeting}\n\nYour ${forMonth} rent of ${amount} for ${place} ${line}${partial}\n\nYou can pay with mobile money in the CasaRentPay app: ${APP_URL}\n\nIf you have just paid, you can ignore this email. It can take a few minutes for a payment to show.\n\nThank you,\nCasaRentPay`;

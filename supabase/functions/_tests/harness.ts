@@ -163,7 +163,7 @@ const clone = <T>(value: T): T => structuredClone(value);
 type Filter = (row: Row) => boolean;
 
 class FakeQuery implements PromiseLike<Result> {
-  private op: 'select' | 'insert' | 'update' = 'select';
+  private op: 'select' | 'insert' | 'update' | 'delete' = 'select';
   private filters: Filter[] = [];
   private values: Row | Row[] | null = null;
   private returning = false;
@@ -199,6 +199,11 @@ class FakeQuery implements PromiseLike<Result> {
   update(values: Row) {
     this.op = 'update';
     this.values = values;
+    return this;
+  }
+
+  delete() {
+    this.op = 'delete';
     return this;
   }
 
@@ -304,6 +309,13 @@ class FakeQuery implements PromiseLike<Result> {
       return this.returning ? this.shape(matches) : { data: null, error: null };
     }
 
+    if (this.op === 'delete') {
+      const removed = matches.length;
+      this.db.tables[this.table] = rows.filter((r) => !matches.includes(r));
+      this.db.log.push({ table: this.table, op: 'delete', matched: removed });
+      return { data: null, error: null };
+    }
+
     const incoming = (Array.isArray(this.values) ? this.values : [this.values as Row]).map((v) => ({
       id: crypto.randomUUID(),
       created_at: new Date().toISOString(),
@@ -350,6 +362,14 @@ export class FakeDb {
   }
 
   uniqueViolation(table: string, row: Row): DbError | null {
+    if (table === 'rent_reminder_log') {
+      const clash = this.rows(table).some(
+        (r) => r.tenant_id === row.tenant_id && r.paid_for_month === row.paid_for_month && r.occasion === row.occasion,
+      );
+      return clash
+        ? { code: '23505', message: 'duplicate key value violates unique constraint "rent_reminder_log_once"' }
+        : null;
+    }
     if (table !== 'payments' || row.status !== 'pending' || row.flagged_at != null) return null;
     const clash = this.rows('payments').some(
       (r) => r.status === 'pending' && r.flagged_at == null && r.room_id === row.room_id && r.paid_for_month === row.paid_for_month,

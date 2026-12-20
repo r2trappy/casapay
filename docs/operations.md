@@ -1,6 +1,6 @@
 # CasaRentPay operations guide
 
-This is the day-to-day runbook. It covers approvals, flagged payments, payouts, key rotation, logs and the expiry job, and incidents. It matches `main` as of 20 December 2026. Two related runbooks go into more detail:
+This is the day-to-day runbook. It covers approvals, flagged payments, payouts, key rotation, logs and the expiry job, rent reminder emails, and incidents. Two related runbooks go into more detail:
 
 - [refunds-and-disputes.md](refunds-and-disputes.md): refunds, split refunds and chargebacks
 - [settlement-failures.md](settlement-failures.md): a landlord says they were not paid, failed settlements, and old subaccounts
@@ -113,20 +113,20 @@ The tenant's payment history keeps showing it as pending until you resolve it.
 
    - **Nothing was collected** (Paystack shows failed or abandoned): mark it failed as in the first option, with no refund.
 
-4. Many flags at once are an incident (section 6). They usually mean something changed at Paystack or in our charge code.
+4. Many flags at once are an incident (section 7). They usually mean something changed at Paystack or in our charge code.
 
 ## 3. Payouts to landlords
 
 Payouts are live through Paystack subaccounts. The old manual withdrawal requests are gone.
 
 - When a landlord is approved, a Paystack subaccount is created for their verified mobile money number (section 1).
-- Each rent charge is sent with that subaccount. Paystack splits it when it is collected: the platform fee (`PLATFORM_FEE_PERCENT`, currently 1.5%) goes to CasaRentPay, and the rest goes to the landlord's subaccount. `PAYSTACK_FEE_BEARER` decides whose side Paystack's own fee comes from. The payment row records `subaccount_code` and `platform_fee`, and after verification `paystack_fee`, `platform_share` and `landlord_share`.
+- Each rent charge is sent with that subaccount. Paystack splits it when it is collected: the platform fee (`PLATFORM_FEE_PERCENT`, intended to be 1.5%) goes to CasaRentPay, and the rest goes to the landlord's subaccount. `PAYSTACK_FEE_BEARER` decides whose side Paystack's own fee comes from. The payment row records `subaccount_code` and `platform_fee`, and after verification `paystack_fee`, `platform_share` and `landlord_share`.
 - Paystack pays the landlord's share to their mobile money number on the next working day. "Paid" in the app means the tenant's payment succeeded, not that the landlord already has the money.
 - After a payment is confirmed, the landlord gets a "Rent received" email and the tenant gets a receipt.
 
 If a landlord says they were not paid, follow [settlement-failures.md](settlement-failures.md). For refunds, including who pays for what on a split payment, follow [refunds-and-disputes.md](refunds-and-disputes.md). Never pay a landlord or refund a tenant from a personal account.
 
-`PLATFORM_FEE_PERCENT` must be between 0 and 50, and `PAYSTACK_FEE_BEARER` must be `account` or `subaccount`. If either is set wrongly, every payment attempt fails with "Payments are temporarily unavailable", and the logs say which setting is invalid.
+The live fee is whatever the `PLATFORM_FEE_PERCENT` Edge Function secret holds. Check it in the Supabase dashboard under **Edge Functions → Secrets**, or compare `platform_fee` with `amount` on a recent row in `public.payments`. `PLATFORM_FEE_PERCENT` must be between 0 and 50, and `PAYSTACK_FEE_BEARER` must be `account` or `subaccount`. If either is set wrongly, every payment attempt fails with "Payments are temporarily unavailable", and the logs say which setting is invalid.
 
 ## 4. Rotating keys
 
@@ -234,9 +234,59 @@ select count(*) from public.payments
 where status = 'pending' and flagged_at is null and created_at < now() - interval '1 hour';
 ```
 
-The daily SMS reminders (`send-rent-reminders-daily`, 09:00 UTC) can be checked the same way.
+To see which cron jobs really exist and which are switched on, run `select jobid, jobname, active from cron.job;`. Do not assume the job list in this guide is what is running.
 
-## 6. Incident checklist
+## 6. Rent reminder emails
+
+`send-rent-reminder-emails` emails tenants about rent through Resend. It is **not scheduled yet**: until the cron job in `supabase/checks/schedule_rent_reminder_emails.sql` is run by hand, nothing calls it.
+
+When it is called it works out today's date in Accra and sends only on these days: 7, 3 and 1 days before month end, month end itself, and 2 and 4 days after (the 2nd and 4th, for the month just ended). On any other day it does nothing. Each tenant gets one email only if all of these hold:
+
+- they have a room, an email address and are not deleted, and their room was assigned on or before that month
+- the landlord is `approved`, not deleted, has `payout_status = 'active'` and a Paystack subaccount
+- the month is not already paid in full. Part payments are added up in pesewas and the email asks only for what is left.
+
+Before each send it writes a row to `public.rent_reminder_log` (one per tenant, month and reminder). If the row already exists the email is skipped, so a second run on the same day, a retry or two parallel calls cannot send the same reminder twice. If the send fails, the row is removed so the next run tries again. Only admins can read that table.
+
+The function needs the `CRON_SECRET` and `RESEND_API_KEY` secrets (section 4).
+
+**Warning: the paused cron job `send-rent-reminders-daily` (job id 1) calls the OLD SMS function `send-rent-reminders`. Do not switch it back on.** It texts tenants by a different method, and running it next to the email job would remind people twice. Check its state with `select jobid, jobname, active from cron.job;`.
+
+### Dry run
+
+A dry run sends nothing and writes nothing. It lists who would be emailed, with addresses masked (`a***@example.com`), and leaves out reminders already in the log. `at` picks the day to simulate and works only with `dryRun`. Leave `at` out to use today, which returns `"occasion": null` on days with no reminders.
+
+```sql
+select net.http_post(
+  url := 'https://uxigwsuhfcqdxdascpor.functions.supabase.co/send-rent-reminder-emails',
+  headers := jsonb_build_object(
+    'Content-Type', 'application/json',
+    'x-cron-secret', (select decrypted_secret from vault.decrypted_secrets where name = 'cron_secret_send_rent_reminders')
+  ),
+  body := '{"dryRun": true, "at": "2026-12-24T09:00:00Z"}'::jsonb
+) as request_id;
+```
+
+Wait a few seconds, then read the answer:
+
+```sql
+select id, status_code, content::jsonb, created
+from net._http_response
+order by created desc
+limit 5;
+```
+
+A dry run answers `{"occasion":{...},"dryRun":true,"planned":3,"skipped_already_sent":0,"emails":[{"to":"a***@example.com","subject":"..."}]}`. A real run answers `{"occasion":{...},"planned":3,"sent":3,"failed":0,"skipped_already_sent":0}`. `sent` counts only emails Resend accepted, and `failed` are ones that were not sent and will be retried on the next run. A 401 means the cron secret is out of sync, and a 500 with "row cap" in the Edge Function logs means more than 999 tenants or payments were returned, so nothing was sent. That needs a code change before it can run.
+
+To see what has been sent:
+
+```sql
+select tenant_id, paid_for_month, occasion, created_at
+from public.rent_reminder_log
+order by created_at desc limit 50;
+```
+
+## 7. Incident checklist
 
 Use this when payments look wrong, many are flagged, tenants say they were charged but the app did not update, landlords say they were not paid, or a key may have leaked.
 

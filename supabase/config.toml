@@ -51,3 +51,6 @@ verify_jwt = true
 
 [functions.admin-landlord-documents]
 verify_jwt = true
+
+[functions.send-rent-reminder-emails]
+verify_jwt = false

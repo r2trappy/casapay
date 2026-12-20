@@ -113,7 +113,7 @@ The tenant's payment history keeps showing it as pending until you resolve it.
 
    - **Nothing was collected** (Paystack shows failed or abandoned): mark it failed as in the first option, with no refund.
 
-4. Many flags at once are an incident (section 7). They usually mean something changed at Paystack or in our charge code.
+4. Many flags at once are an incident (section 8). They usually mean something changed at Paystack or in our charge code.
 
 ## 3. Payouts to landlords
 
@@ -286,7 +286,96 @@ from public.rent_reminder_log
 order by created_at desc limit 50;
 ```
 
-## 7. Incident checklist
+## 7. Daily reconciliation
+
+### What it does
+
+Every morning, `reconcile-payments` compares the previous day (Accra time) as Paystack saw it with what our `payments` table says. It never changes a payment. It only reads payments and rooms, and asks Paystack questions.
+
+After each run it:
+
+- saves one row to `reconciliation_runs`
+- sends one email to `ADMIN_NOTIFY_EMAIL`
+
+You always get an email. "All matched" means it ran and found nothing. If no email arrives by about 06:15 UTC, the job did not run, so check it as in section 5.
+
+### When it runs
+
+Daily at 06:00 UTC (06:00 in Accra) as the pg_cron job `reconcile-payments-daily`. It checks the previous full day, from midnight to midnight in Accra.
+
+### Run it by hand for one day
+
+In the Supabase SQL editor (change the date):
+
+```sql
+select net.http_post(
+  url := 'https://uxigwsuhfcqdxdascpor.functions.supabase.co/reconcile-payments',
+  headers := jsonb_build_object(
+    'Content-Type', 'application/json',
+    'x-cron-secret', (select decrypted_secret from vault.decrypted_secrets where name = 'cron_secret_send_rent_reminders')
+  ),
+  body := jsonb_build_object('date', '2026-12-19'),
+  timeout_milliseconds := 120000
+) as request_id;
+```
+
+Wait about 30 seconds, then read the answer using the `request_id` it returned:
+
+```sql
+select status_code, content::jsonb as result, error_msg, created
+from net._http_response
+where id = <request_id>;
+```
+
+The date must be a finished day in Accra. Today and future dates are refused.
+
+### Reading a result
+
+- **`status_code` 200** with `"issue_count": 0`: all matched.
+- **200** with a number of issues: read the email. Each issue is one block, with the payment id, the reference, the amounts and what to do.
+- **502**: Paystack could not be reached. You get a "FAILED" email. Run it again by hand later.
+- **500**: our database could not be read. You get a "FAILED" email. Check the function logs.
+- **401**: the cron secret is out of sync (section 4).
+
+Past runs:
+
+```sql
+select run_at, window_from, paystack_count, db_count, issue_count, error
+from public.reconciliation_runs
+order by run_at desc
+limit 14;
+```
+
+`issues` on each row holds the full list.
+
+### What to do for each issue
+
+**Paid at Paystack, missing in our database.** Paystack took money with a reference we have no record of. Look it up in the Paystack dashboard. If it is not rent for a room in the app, refund it (refunds-and-disputes.md).
+
+**Paid at Paystack, not marked paid in our database.**
+- If it is **flagged**, resolve the flag as in section 2.
+- If it is flagged `duplicate_paid_month`, the month was already paid, so refund this payment.
+- If it is **pending and not flagged**, the webhook or the 5-minute job has not caught up yet. Check again tomorrow, and look at the `expire-pending-payments` logs.
+- If it is **failed**, Paystack has the money but we gave up on it. Decide whether to accept it or refund it (section 2).
+
+**Marked paid in our database, not successful at Paystack.** Do not count this money. Check the reference in Paystack. If it was reversed or never succeeded, mark the payment failed with a note and tell the landlord.
+
+**Amount does not match Paystack / Currency is not GHS.** Something was marked paid with different money from what we expected. Check the transaction in Paystack, refund anything that should not have been taken, and correct the record with a note.
+
+**Month paid more than the rent.**
+- If a payment **logged by hand** is part of it, ask the landlord which entry is wrong and correct it with a note.
+- Otherwise, refund the extra to the tenant and mark the extra payment failed with a note.
+- A flagged `duplicate_paid_month` payment listed in the block is the likely cause.
+
+**Platform share is not what the fee should give.** Open the transaction's split in Paystack and check the landlord's settlement (settlement-failures.md). Also check whether `PLATFORM_FEE_PERCENT` was changed: payments made before a fee change will show here on the day of the change.
+
+**Could not check with Paystack.** A single lookup failed or the per-run lookup limit was reached. Check the reference in the dashboard. It is checked again whenever that day is run again.
+
+**Warnings at the top of the email:**
+- "Paystack returned more transactions than one run reads" means some were not checked. Tell a developer, since the page limit needs raising.
+- "PLATFORM_FEE_PERCENT is missing or invalid" means the platform-share check was skipped.
+
+## 8. Incident checklist
 
 Use this when payments look wrong, many are flagged, tenants say they were charged but the app did not update, landlords say they were not paid, or a key may have leaked.
 

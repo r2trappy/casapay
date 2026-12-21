@@ -1,4 +1,4 @@
-import { namesMatch, legalNameMatchesResolved, nameTokens, MIN_APPROVAL_REASON_LENGTH } from './supabase/functions/_shared/nameMatch.ts';
+import { namesMatch, legalNameMatchesResolved, nameTokens, MIN_APPROVAL_REASON_LENGTH, checkLandlordNames, validateLandlordDecision } from './supabase/functions/_shared/nameMatch.ts';
 
 let failures = 0;
 function assertEqual(actual: unknown, expected: unknown, label: string) {
@@ -28,6 +28,26 @@ assertEqual(legalNameMatchesResolved(null, null, 'Richard Yemoh'), false, 'missi
 assertEqual(legalNameMatchesResolved('Richard', 'Yemoh', null), false, 'a missing wallet name never matches');
 assertEqual(nameTokens('b  A'), ['a', 'b'], 'tokens are lower case and sorted');
 assertEqual(MIN_APPROVAL_REASON_LENGTH, 10, 'the minimum approval reason is 10 characters');
+
+const base = { legalFirstName: 'Richard Nii', legalLastName: 'Yemoh', momoName: 'YEMOH RICHARD NII', idName: 'Richard Nii Yemoh' };
+assertEqual(checkLandlordNames('Richard Nii', 'Yemoh', 'YEMOH RICHARD NII', 'Richard Nii Yemoh'), { momoMatchesLegal: true, idMatchesLegal: true, agree: true }, 'all three names agree');
+assertEqual(checkLandlordNames('Richard Nii', 'Yemoh', 'YEMOH RICHARD NII', 'Richard Yemoh').agree, false, 'an ID name missing a middle name does not agree');
+assertEqual(checkLandlordNames('Richard Nii', 'Yemoh', 'Someone Else', 'Richard Nii Yemoh'), { momoMatchesLegal: false, idMatchesLegal: true, agree: false }, 'a different wallet name does not agree');
+assertEqual(checkLandlordNames('Richard Nii', 'Yemoh', null, '  '), { momoMatchesLegal: null, idMatchesLegal: null, agree: false }, 'missing names are unknown, never a match');
+assertEqual(validateLandlordDecision({ ...base, decision: 'approved', reason: '' }), { ok: true, reason: '', idName: 'Richard Nii Yemoh' }, 'matching names approve without a reason');
+assertEqual(validateLandlordDecision({ ...base, decision: 'approved', reason: 'ignored note', idName: ' Richard   Nii Yemoh ' }), { ok: true, reason: '', idName: 'Richard Nii Yemoh' }, 'a note is dropped when names match and the ID name is tidied');
+assertEqual(validateLandlordDecision({ ...base, decision: 'approved', reason: '', idName: '   ' }), { ok: false, code: 'id_name_required', message: 'Enter the name as printed on the Ghana Card before approving.' }, 'approval needs the name on the ID');
+assertEqual(validateLandlordDecision({ ...base, decision: 'approved', reason: '', idName: null }).ok, false, 'a missing ID name blocks approval');
+const mismatch = validateLandlordDecision({ ...base, decision: 'approved', reason: 'too short', idName: 'Kofi Mensah' });
+assertEqual(mismatch.ok === false && mismatch.code, 'name_mismatch_reason_required', 'a mismatched ID name needs a reason');
+assertEqual(validateLandlordDecision({ ...base, decision: 'approved', reason: '123456789', idName: 'Kofi Mensah' }).ok, false, 'a 9 character reason is too short');
+assertEqual(validateLandlordDecision({ ...base, decision: 'approved', reason: ' 1234567890 ', idName: 'Kofi Mensah' }), { ok: true, reason: '1234567890', idName: 'Kofi Mensah' }, 'a 10 character reason is enough');
+assertEqual(validateLandlordDecision({ ...base, decision: 'approved', reason: 'Wallet is the landlord spouse', momoName: 'Other Person' }).ok, true, 'a wallet mismatch can be approved with a reason');
+assertEqual(validateLandlordDecision({ ...base, decision: 'approved', reason: '', momoName: null }).ok, false, 'an unresolved wallet name needs a reason, never passes silently');
+assertEqual(validateLandlordDecision({ ...base, decision: 'rejected', reason: '  ', idName: '' }).ok, false, 'rejecting needs a reason');
+assertEqual(validateLandlordDecision({ ...base, decision: 'rejected', reason: ' Blurry card ', idName: '' }), { ok: true, reason: 'Blurry card', idName: '' }, 'rejecting needs no ID name');
+assertEqual(validateLandlordDecision({ ...base, decision: 'more_info', reason: '' }).ok, false, 'asking for more information needs a reason');
+assertEqual(validateLandlordDecision({ ...base, decision: 'more_info', reason: 'Send a clearer selfie', idName: '' }).ok, true, 'more information needs no ID name');
 
 if (failures > 0) {
   console.error(`${failures} test(s) failed`);

@@ -1,7 +1,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { sendEmail } from '../_shared/email.ts';
 import { createSubaccount, resolvePayoutAccount } from '../_shared/paystack.ts';
-import { MIN_APPROVAL_REASON_LENGTH, legalNameMatchesResolved } from '../_shared/nameMatch.ts';
+import { validateLandlordDecision } from '../_shared/nameMatch.ts';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -22,14 +22,21 @@ Deno.serve(async (req) => {
   const authorization = req.headers.get('Authorization');
   if (!authorization) return json({ error: 'You need to be signed in.' }, 401);
 
-  let body: { landlordId?: string; decision?: string; reason?: string };
+  let body: { landlordId?: string; decision?: string; reason?: string; idName?: string };
   try {
     body = await req.json();
   } catch {
     return json({ error: 'Invalid JSON body.' }, 400);
   }
-  if (!body.landlordId || (body.decision !== 'approved' && body.decision !== 'rejected' && body.decision !== 'recheck')) {
-    return json({ error: 'landlordId and a decision of approved, rejected or recheck are required.' }, 400);
+  if (!body.landlordId || (body.decision !== 'approved' && body.decision !== 'rejected' && body.decision !== 'more_info' && body.decision !== 'recheck')) {
+    return json({ error: 'landlordId and a decision of approved, rejected, more_info or recheck are required.' }, 400);
+  }
+  if (body.decision === 'rejected' || body.decision === 'more_info') {
+    const checked = validateLandlordDecision({ decision: body.decision, reason: body.reason, idName: body.idName, legalFirstName: null, legalLastName: null, momoName: null });
+    if (!checked.ok) return json({ error: checked.message, code: checked.code }, 400);
+  }
+  if (typeof body.idName === 'string' && body.idName.length > 200) {
+    return json({ error: 'The name on the Ghana Card is too long.' }, 400);
   }
 
   const userClient = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, {
@@ -40,6 +47,7 @@ Deno.serve(async (req) => {
   if (!isAdmin) return json({ error: 'Not allowed.' }, 403);
 
   let approvalNote = '';
+  let idName = '';
   if (body.decision === 'approved' || body.decision === 'recheck') {
     const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
     const { data: target } = await admin
@@ -66,12 +74,17 @@ Deno.serve(async (req) => {
     if (body.decision === 'recheck') {
       return json({ ok: true, accountName: resolution.accountName });
     }
-    if (!legalNameMatchesResolved(target.legal_first_name, target.legal_last_name, resolution.accountName)) {
-      approvalNote = (body.reason ?? '').trim();
-      if (approvalNote.length < MIN_APPROVAL_REASON_LENGTH) {
-        return json({ error: `The wallet name does not match the legal name the landlord typed. Enter a reason of at least ${MIN_APPROVAL_REASON_LENGTH} characters to approve.`, code: 'name_mismatch_reason_required' }, 400);
-      }
-    }
+    const checked = validateLandlordDecision({
+      decision: 'approved',
+      reason: body.reason,
+      idName: body.idName,
+      legalFirstName: target.legal_first_name,
+      legalLastName: target.legal_last_name,
+      momoName: resolution.accountName,
+    });
+    if (!checked.ok) return json({ error: checked.message, code: checked.code }, 400);
+    approvalNote = checked.reason;
+    idName = checked.idName;
     if (!target.paystack_subaccount_code) {
       const created = await createSubaccount({
         businessName: resolution.accountName,
@@ -94,7 +107,8 @@ Deno.serve(async (req) => {
   const { data, error } = await userClient.rpc('review_landlord', {
     p_landlord_id: body.landlordId,
     p_decision: body.decision,
-    p_reason: body.decision === 'approved' ? approvalNote : (body.reason ?? ''),
+    p_reason: body.decision === 'approved' ? approvalNote : (body.reason ?? '').trim(),
+    p_id_name: body.decision === 'approved' ? idName : (body.idName ?? '').trim(),
   });
   if (error) {
     if (error.code === '42501') return json({ error: 'Not allowed.' }, 403);
@@ -119,6 +133,12 @@ Deno.serve(async (req) => {
       landlord.email,
       'Your CasaRentPay account is approved',
       `${greeting}\n\nYour CasaRentPay landlord account has been approved. Your listings are now visible to tenants and rent is paid to your mobile money the next working day.\n\nThank you,\nCasaRentPay`,
+    );
+  } else if (body.decision === 'more_info') {
+    await sendEmail(
+      landlord.email,
+      'CasaRentPay needs more information to verify your account',
+      `${greeting}\n\nWe have not made a decision on your landlord verification yet because we need more information from you.\n\nWhat we need: ${(body.reason ?? '').trim()}\n\nYou can sign in, add this information and submit your verification again.\n\nThank you,\nCasaRentPay`,
     );
   } else {
     await sendEmail(

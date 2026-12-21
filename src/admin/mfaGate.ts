@@ -38,3 +38,29 @@ export function mfaErrorMessage(error: ErrorLike, fallback: string): string {
   if (code === 'session_not_found' || code === 'refresh_token_not_found' || status === 401) return 'Your session has ended. Sign out and sign in again.';
   return fallback;
 }
+
+export function qrSvgDataUri(qr: string | null | undefined): string {
+  if (!qr) return '';
+  let svg = qr.trim();
+  const match = /^data:image\/svg\+xml(;[^,]*)?,/i.exec(svg);
+  if (match) {
+    const payload = svg.slice(match[0].length);
+    if (/;base64/i.test(match[1] ?? '')) {
+      try {
+        svg = atob(payload);
+      } catch {
+        return '';
+      }
+    } else if (/%[0-9a-f]{2}/i.test(payload)) {
+      try {
+        svg = decodeURIComponent(payload);
+      } catch {
+        svg = payload;
+      }
+    } else {
+      svg = payload;
+    }
+  }
+  if (!/^\s*(<\?xml[^>]*>\s*)?<svg[\s>]/i.test(svg)) return '';
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}

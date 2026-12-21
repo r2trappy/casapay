@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Image, Platform, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { createElement, useCallback, useEffect, useRef, useState } from 'react';
+import { Platform, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { supabase } from '../../../supabase';
 import { COLORS, FONT_BODY, FONT_BODY_REGULAR, FONT_DISPLAY, FONT_DISPLAY_BOLD } from '../../theme';
-import { cleanCode, isValidCode, mfaErrorMessage, newFactorName, unverifiedTotpFactors } from '../mfaGate';
+import { cleanCode, isValidCode, mfaErrorMessage, newFactorName, qrSvgDataUri, unverifiedTotpFactors } from '../mfaGate';
 
 type Props = { onVerified: () => void; onCancel?: () => void };
 
@@ -85,7 +85,7 @@ export default function MfaEnroll({ onVerified, onCancel }: Props) {
     onVerified();
   };
 
-  const canShowQr = Platform.OS === 'web' && !!pending?.qr;
+  const qrSrc = Platform.OS === 'web' ? qrSvgDataUri(pending?.qr) : '';
 
   return (
     <View style={{ gap: 14 }}>
@@ -96,9 +96,9 @@ export default function MfaEnroll({ onVerified, onCancel }: Props) {
       {starting ? <Text style={{ color: COLORS.textSecondary, fontFamily: FONT_BODY, fontSize: 14 }}>Preparing your setup code...</Text> : null}
       {pending ? (
         <View style={{ gap: 12 }}>
-          {canShowQr ? (
+          {qrSrc ? (
             <View style={{ alignSelf: 'flex-start', backgroundColor: '#FFFFFF', padding: 10, borderRadius: 12 }}>
-              <Image source={{ uri: pending.qr }} style={{ width: 180, height: 180 }} />
+              {createElement('img', { src: qrSrc, width: 180, height: 180, alt: 'Authenticator setup QR code', style: { display: 'block', width: 180, height: 180 } })}
             </View>
           ) : null}
           <View style={{ backgroundColor: COLORS.surface, borderRadius: 12, borderWidth: 1, borderColor: COLORS.border, padding: 12, gap: 4 }}>

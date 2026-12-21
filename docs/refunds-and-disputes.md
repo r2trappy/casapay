@@ -12,22 +12,36 @@ Every rent payment is divided when it is paid:
 
 Example for GH₵10: platform GH₵0.15, Paystack GH₵0.20, landlord GH₵9.65.
 
-## Important: check how Paystack handles split refunds first
+## Important: what Paystack does on a split refund is not confirmed
 
-It has not been confirmed from Paystack’s public pages exactly which party a refund is taken from on a split payment, or whether Paystack returns its processing fee on a refund. Before the first real refund:
+Paystack takes refunds first from the pending payout. Starter Businesses have no Paystack balance.
 
-1. Ask Paystack support: "For a split payment with a subaccount, when we refund the customer, which balance is debited, and is the processing fee returned?"
-2. Try it once with a GH₵1 payment between your own numbers and watch where the money moves.
+What Paystack does on a split payment is **not documented and not confirmed**. Our share is small (for example GH₵0.15 on GH₵10). It is not known which balance is debited. Paystack's help centre says its transaction charges are non-refundable, so its processing fee is not returned. This has not yet been seen on a real split refund. The GH₵1 test refund decides it. Before the first real refund:
 
-Write the answers at the bottom of this file so the next person does not have to ask again.
+1. Make a GH₵1 payment between your own numbers and refund it from the dashboard. Watch where the money moves.
+2. Ask Paystack support: "For a split payment with a subaccount, when we refund the customer, which balance is debited?"
+
+Write the answers at the bottom of this file so the next person does not have to ask again. Until they are written there, treat the rules below that depend on them as **not confirmed**.
+
+## The refund ladder
+
+Go in this order. Stop at the first one that works.
+
+1. **Paystack dashboard.** Transactions, open the transaction, Refunds tab, New Refund.
+2. **Refund by hand.** If the dashboard refund fails, refund the tenant from our own business mobile money wallet. Write a note on the payment (Step 5). Then recover the money from the landlord: ask them to send it back, or agree that it comes off their next payout. Get this in writing (Step 6).
+3. **Credit.** Offer the tenant a credit against next month's rent. Do this only if the tenant agrees.
+
+The Paystack Transfers API is not an option now. It needs a Registered Business with a funded balance, and costs GHS 1 per transfer to mobile money.
+
+To do: after the lawyer review, add a line to the landlord terms that covers recovering a refunded amount from the landlord. Do not write legal text before the review.
 
 ## Who pays what (the rule we follow)
 
 - **The tenant is made whole.** A valid refund returns the full amount the tenant paid.
-- **If the landlord has not been paid out yet,** the refund should come out of the landlord's share. Their payout is reduced or cancelled.
-- **If the landlord has already been paid out,** the refund is taken from CasaRentPay's balance first so the tenant is not kept waiting. CasaRentPay then recovers that money from the landlord, by agreement, from a future payout. Tell the landlord this in writing.
+- **If the landlord has not been paid out yet,** the refund should come out of the landlord's share. Their payout is reduced or cancelled. Paystack takes refunds first from the pending payout, but how it does this on a split payment is **not confirmed**.
+- **If the landlord has already been paid out,** the refund is made first from CasaRentPay's side so the tenant is not kept waiting. Starter Businesses have no Paystack balance, so this may mean the hand refund in the ladder above. CasaRentPay then recovers that money from the landlord, by agreement, from a future payout. Tell the landlord this in writing.
 - **The platform fee** is returned to the tenant along with the rest. CasaRentPay does not keep a fee on a refunded payment.
-- **Paystack's processing fee** may not be returned by Paystack. Decide in advance who carries it. The default is that CasaRentPay carries it when the problem was our fault (for example, a duplicate charge), and the landlord carries it when the landlord asked for the refund.
+- **Paystack's processing fee** is not returned by Paystack (its help centre says transaction charges are non-refundable). Who carries it is not decided yet. Until it is decided, the working default is that CasaRentPay carries it when the problem was our fault (for example, a duplicate charge), and the landlord carries it when the landlord asked for the refund.
 
 ## Step 1: Decide if the refund is valid
 
@@ -59,11 +73,11 @@ In the Paystack dashboard open Settlements and find the subaccount (the `subacco
 ## Step 4: Reverse it in the Paystack dashboard
 
 1. Go to Transactions and search for the reference.
-2. Open the transaction and choose the refund option. Enter the full amount, or a smaller amount for a partial refund.
+2. Open the transaction, open the **Refunds** tab and click **New Refund**. Enter the full amount, or a smaller amount for a partial refund.
 3. Confirm. Paystack returns the money to the tenant's mobile money wallet. This can take several working days.
 4. Note the refund reference Paystack shows. If the refund option is not shown for a mobile money payment, contact Paystack support with the transaction reference. Mobile money refunds are sometimes handled by Paystack rather than from the dashboard.
 
-Never refund by sending money from a personal account. It cannot be tracked.
+If the dashboard refund fails, use step 2 of the refund ladder above. Send the money only from our own business mobile money wallet, never from a personal account. A personal account cannot be tracked. Write a note on the payment as in Step 5.
 
 ## Step 5: Record it in the database
 
@@ -89,7 +103,7 @@ Ask a developer to run this for you the first few times. Do not change the amoun
 
 "A refund of GH₵<amount> has been made to your tenant <name> for <month>. This is because <reason>. Your share of this payment is reduced by GH₵<amount>. [If you were already paid: the amount will be taken from your next payout.] You will get a message with the details."
 
-Do this in writing (email), so there is a record.
+Do this in writing (email), so there is a record. If you refunded by hand, say that the amount must be sent back or will come off their next payout, and ask them to agree.
 
 ## Step 7: What to tell the tenant
 
@@ -109,8 +123,8 @@ A dispute means the tenant, their network or their bank asked Paystack to revers
 
 ## Answers from Paystack support
 
-(Fill these in after you ask them.)
+Not confirmed yet. Fill these in after the GH₵1 test refund and the question to Paystack support.
 
-- Which balance is debited on a split refund: 
-- Is Paystack's fee returned: 
-- Do mobile money refunds work from the dashboard: 
+- Which balance is debited on a split refund: not confirmed
+- Is Paystack's fee returned: no, Paystack's help centre says its transaction charges are non-refundable
+- Do mobile money refunds work from the dashboard: not confirmed

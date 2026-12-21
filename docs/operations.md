@@ -48,6 +48,21 @@ Their `kyc_status` moves to `pending` and they appear under **Landlord approvals
 - If approval fails with "Paystack could not create the payout account", nothing was approved. Fix the cause (usually the number or network) and approve again.
 - In the rare case that approval succeeded but the logs say "Could not activate payouts - set payout_status manually", check that the landlord's `paystack_subaccount_code` is set, then set `payout_status = 'active'` and `payout_activated_at = now()` on that landlord.
 
+### Verify the new subaccount at Paystack
+
+Every approval creates a new Paystack subaccount. Paystack holds the first payout to a new or updated subaccount that is not verified yet. Paystack calls this an indefinite verification delay. The hold stays until someone verifies the subaccount, so verify it by hand straight after you approve.
+
+1. Open the Paystack dashboard and go to **Subaccounts**.
+2. Select the new subaccount. Its description reads "CasaRentPay landlord" and the landlord id.
+3. Click **Verify Subaccounts**.
+4. Paystack also emails the account owner when a subaccount is created or updated. Keep that email with the approval record.
+
+Only the first payout is affected. After you verify, that payout is made the next day.
+
+If a landlord needs the money urgently, email Paystack support. Give the business ID shown at the top left of the dashboard and the subaccount code.
+
+Watch the first payout of every new landlord. See "Watch the first payout of a new landlord" in section 3.
+
 ### When the payout number will not resolve
 
 Common causes are a typo, the wrong network, or a number not registered for mobile money. Reject with a reason asking the landlord to check the number and network and resubmit. Do not approve someone whose payout name you could not confirm.
@@ -55,6 +70,13 @@ Common causes are a typo, the wrong network, or a number not registered for mobi
 ### Payout detail changes
 
 A landlord who is already approved changes their payout number in the app under Payouts. The request appears under **Payout details to review**, and both of you get an email. It can only be approved after a 24-hour safety hold. If the landlord did not ask for the change, reject it and contact them on a number you already know. Approving it creates a new subaccount, which is used for payments from then on. See [settlement-failures.md](settlement-failures.md) for why the old subaccount stays active.
+
+After you approve a payout change, verify the new subaccount at Paystack the same way as for a new landlord:
+
+1. Go to **Subaccounts** in the Paystack dashboard.
+2. Select the new subaccount and click **Verify Subaccounts**.
+
+Until you do, Paystack holds the first payout to the new subaccount. Payments the tenant makes after the approval go to the new subaccount, so the landlord's first payout after a change can be late if you skip this. Watch that first payout as well.
 
 ## 2. Flagged payments
 
@@ -124,9 +146,67 @@ Payouts are live through Paystack subaccounts. The old manual withdrawal request
 - Paystack pays the landlord's share to their mobile money number on the next working day. "Paid" in the app means the tenant's payment succeeded, not that the landlord already has the money.
 - After a payment is confirmed, the landlord gets a "Rent received" email and the tenant gets a receipt.
 
+Paystack holds the first payout to a new or updated subaccount until it is verified. Verify it by hand after every landlord approval and every approved payout change (section 1).
+
 If a landlord says they were not paid, follow [settlement-failures.md](settlement-failures.md). For refunds, including who pays for what on a split payment, follow [refunds-and-disputes.md](refunds-and-disputes.md). Never pay a landlord or refund a tenant from a personal account.
 
 The live fee is whatever the `PLATFORM_FEE_PERCENT` Edge Function secret holds. Check it in the Supabase dashboard under **Edge Functions → Secrets**, or compare `platform_fee` with `amount` on a recent row in `public.payments`. `PLATFORM_FEE_PERCENT` must be between 0 and 50, and `PAYSTACK_FEE_BEARER` must be `account` or `subaccount`. If either is set wrongly, every payment attempt fails with "Payments are temporarily unavailable", and the logs say which setting is invalid.
+
+### Watch the first payout of a new landlord
+
+For every new landlord, and after every approved payout change:
+
+1. Note the date of their first paid rent payment.
+2. Confirm the subaccount was verified (section 1).
+3. The next working day, open **Payouts** in the Paystack dashboard and check that this payout is paid.
+4. If it is not paid, follow [settlement-failures.md](settlement-failures.md).
+5. Ask the landlord to confirm the money reached their wallet.
+
+### Settlement facts
+
+- Paystack pays on the next working day.
+- A payout that falls on a weekend or a public holiday is processed the next working day.
+- Mobile money has no minimum payout in Ghana. A bank account has a minimum of GHS 50.
+- Paystack's status page names MTN and Telecel as disbursement networks. Telecel is the network the app lists as Vodafone.
+- AirtelTigo payouts are **not confirmed**. Before you onboard a landlord on AirtelTigo, test with a real AirtelTigo number. If the payout fails, that landlord uses MTN, Telecel or a bank account.
+- The daily cut-off time for payouts is **not confirmed**. Paystack does not publish it.
+
+### Weekday check during the pilot
+
+Each weekday morning:
+
+1. Open the Paystack dashboard and go to **Payouts**.
+2. Confirm the previous day's payouts show as paid.
+3. Open status.paystack.com and look for MTN or Telecel maintenance overnight. Maintenance can delay payouts.
+4. If there is maintenance, tell the landlords who are waiting for payouts.
+
+Paystack does not document a notification for a failed settlement. **Not confirmed**: do not assume you will be told. This check is how you find out. If a payout shows failed or is missing, follow [settlement-failures.md](settlement-failures.md).
+
+### Refunds, in order
+
+Full steps and wording are in [refunds-and-disputes.md](refunds-and-disputes.md). The order is:
+
+1. **Try the Paystack dashboard first.** Go to **Transactions**, open the transaction, open the **Refunds** tab and click **New Refund**. Paystack takes refunds first from the pending payout. Starter Businesses have no Paystack balance.
+2. **If the dashboard refund fails,** refund the tenant by hand from our own business mobile money wallet. Write a note on the payment. Then recover the money from the landlord. Ask them to send it back, or agree that it comes off their next payout.
+3. **Or offer the tenant a credit** against next month's rent, if the tenant agrees.
+
+Paystack's own fee is not returned on a refund (per Paystack's help centre; not yet seen on a real split refund).
+
+The Paystack Transfers API is not an option now. It needs a Registered Business with a funded balance, and costs GHS 1 per transfer to mobile money.
+
+What Paystack does on a split payment is **not confirmed**. Our share is small (for example GH₵0.15 on GH₵10), and it is not documented which balance is debited. The GH₵1 test refund decides it. Write the result in refunds-and-disputes.md when you know it.
+
+### To do
+
+- Decide who absorbs Paystack's fee on a refunded payment, since it is not returned. Not decided yet.
+- After the lawyer review, add a line to the landlord terms. It should say a landlord must return a refunded amount, or agree that it is taken from their next payout. Do not write the legal text until the lawyer has reviewed it.
+
+### Not confirmed
+
+- What Paystack does on a refund of a split payment, and which balance is debited
+- Whether AirtelTigo payouts work
+- The daily payout cut-off time
+- Any notification when a settlement fails
 
 ## 4. Rotating keys
 
@@ -384,6 +464,7 @@ Use this when payments look wrong, many are flagged, tenants say they were charg
    - Edge Function logs for `paystack-webhook`, `paystack-initiate-payment` and `expire-pending-payments`
    - **Payments to review**
    - the Paystack dashboard for the affected references and settlements
+   - status.paystack.com for MTN or Telecel maintenance, which can delay payouts (section 3)
    - the SQL in sections 2 and 5
 3. **Compare.** For each affected payment, compare what Paystack collected and split with the `payments` row. Paystack is the source of truth for money.
 4. **Fix the records** as in section 2. Put a note on every row you change, and never delete rows.

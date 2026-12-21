@@ -12,7 +12,7 @@ Use this when a landlord says "a tenant paid but I did not receive my money", or
 
 ## Step 1: Wait the right amount of time
 
-Do not treat a payout as failed until one full working day has passed after the payment. Count Saturdays, Sundays and Ghana public holidays as non-working days.
+Do not treat a payout as failed until one full working day has passed after the payment. Count Saturdays, Sundays and Ghana public holidays as non-working days. Payouts that fall on those days are processed the next working day. The daily cut-off time is **not confirmed**, because Paystack does not publish it. More settlement facts are in section 3 of [operations.md](operations.md).
 
 ## Step 2: Find the payment in CasaRentPay
 
@@ -41,7 +41,9 @@ limit 20;
 - **Settlement is still pending and it has been less than one working day.** Nothing is wrong. Tell the landlord the date Paystack shows.
 - **Settlement failed, or Paystack shows a wrong or inactive number.** The mobile money number may be wrong, not registered for mobile money, or the wallet may be blocked or closed. Go to Step 5.
 - **MoMo limits.** A wallet can reject a payout that goes over its balance limit or its daily limit. Ask the landlord to check their wallet limits with their network, and to try a larger or upgraded wallet if needed.
-- **Subaccount not verified or not active.** Paystack may hold settlements until the subaccount details are confirmed. Contact Paystack support with the subaccount code and ask what is blocking it.
+- **Subaccount not verified or not active.** Paystack holds the first payout to a new or updated subaccount until it is verified. Only the first payout is affected. In the Paystack dashboard go to Subaccounts, select the subaccount and click Verify Subaccounts. The payout is made the next day. If it is urgent, email Paystack support with the business ID shown at the top left of the dashboard and the subaccount code.
+- **AirtelTigo number.** AirtelTigo payouts are **not confirmed**. If the landlord is on AirtelTigo and the payout failed, ask them to use MTN, Telecel or a bank account (Step 6).
+- **Network maintenance.** Check status.paystack.com for MTN or Telecel maintenance. It can delay payouts.
 - **Paystack settlement delay.** If the settlement is not failed but is late, contact Paystack support with the transaction reference and the settlement date.
 - **The payment was flagged by CasaRentPay.** A flagged payment did not match what we expected (amount, currency or subaccount) and was left unpaid. Do not tell the tenant it is complete. Check it in Paystack first.
 

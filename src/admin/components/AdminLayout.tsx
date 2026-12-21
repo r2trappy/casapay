@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { Text, View, TouchableOpacity } from 'react-native';
 import { COLORS, FONT_DISPLAY, FONT_DISPLAY_BOLD, FONT_BODY } from '../../theme';
 
-export type AdminTab = { key: string; label: string; count: number };
+export type AdminTab = { key: string; label: string; count?: number };
 
 type Props = {
   email: string;
@@ -39,9 +39,11 @@ export default function AdminLayout({ email, tabs, activeTab, onSelectTab, onRef
               style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 9, borderRadius: 999, borderWidth: 1, borderColor: active ? COLORS.emerald : COLORS.border, backgroundColor: active ? 'rgba(52,211,153,0.14)' : COLORS.surface }}
             >
               <Text style={{ color: active ? COLORS.emerald : COLORS.text, fontFamily: FONT_DISPLAY, fontSize: 14 }}>{tab.label}</Text>
-              <View style={{ minWidth: 22, alignItems: 'center', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 999, backgroundColor: tab.count > 0 ? COLORS.amber : COLORS.surface3 }}>
-                <Text style={{ color: tab.count > 0 ? '#1F1600' : COLORS.textSecondary, fontFamily: FONT_DISPLAY, fontSize: 12 }}>{tab.count}</Text>
-              </View>
+              {tab.count !== undefined ? (
+                <View style={{ minWidth: 22, alignItems: 'center', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 999, backgroundColor: tab.count > 0 ? COLORS.amber : COLORS.surface3 }}>
+                  <Text style={{ color: tab.count > 0 ? '#1F1600' : COLORS.textSecondary, fontFamily: FONT_DISPLAY, fontSize: 12 }}>{tab.count}</Text>
+                </View>
+              ) : null}
             </TouchableOpacity>
           );
         })}

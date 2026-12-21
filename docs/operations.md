@@ -470,3 +470,40 @@ Use this when payments look wrong, many are flagged, tenants say they were charg
 4. **Fix the records** as in section 2. Put a note on every row you change, and never delete rows.
 5. **Tell people.** Contact affected tenants and landlords, and refund through Paystack ([refunds-and-disputes.md](refunds-and-disputes.md)).
 6. **Write it up.** Record the date, what happened, the impact (people and GHS), the cause, what you changed and what will stop it happening again. Keep the write-up with the other docs in `docs/`.
+
+## 9. Admin two-factor authentication
+
+Admins must sign in with a code from an authenticator app (TOTP) as well as their password. The admin app asks for it before it requests any admin data, and once the database migration `20261221100000_admin_requires_aal2.sql` is applied, the database refuses admin access to any session that has not passed the code check.
+
+### Enrolling
+
+1. Sign in to the admin app. With no authenticator set up, it shows the setup screen.
+2. Scan the QR code with an authenticator app, or type the secret in by hand.
+3. Enter the 6 digit code and press **Verify and turn on**.
+4. Open **Security** and press **Add another authenticator** to enrol a second device.
+
+### Why two devices
+
+If the only authenticator is lost, nobody can sign that admin in until someone removes the factor by hand. A second device means one lost phone does not lock the admin out. The Security area will not let you remove your last authenticator.
+
+### Rollout order
+
+Do these in this order, and never apply the migration first.
+
+1. Deploy the web app with the 2FA screens. The database does not require 2FA yet, so admin access keeps working.
+2. Each admin signs in, enrols an authenticator and adds a second device.
+3. Check that every admin has finished step 2.
+4. Apply `supabase/migrations/20261221100000_admin_requires_aal2.sql`. After this, `is_admin()` is true only for a session that has passed the code check, so every admin screen, function and policy needs it.
+
+If the migration is applied before an admin has enrolled, that admin sees empty queues and refusals until they enrol. To undo it, run the previous definition of `is_admin()` from `20261215000000_manual_landlord_verification.sql`.
+
+### If an admin loses their authenticator
+
+Not confirmed: these steps have not been tested yet.
+
+1. Check who is asking and that they really are that admin.
+2. In the Supabase dashboard, open Authentication, then Users, find the admin and remove their MFA factor. Or in the SQL Editor, run `delete from auth.mfa_factors where user_id = '<admin user id>';`.
+3. The admin signs in again and sees the setup screen. They should enrol two devices.
+4. If the admin still has a second authenticator, they do not need any of this: they can use **Use a different authenticator** on the code screen.
+
+Not confirmed: whether a session that already passed the code check keeps access after its factor is removed, until the token refreshes.
